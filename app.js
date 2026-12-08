@@ -331,7 +331,7 @@ const legend = series => series.length > 1 ? '<div class="legend">' + series.map
 const hbars = items => { const max = Math.max(1, ...items.map(i => i.v)); return items.map(i => '<div class="hbar"><span>' + h(i.label) + '</span><span class="t"><i style="width:' + (i.v / max * 100) + '%;background:' + i.color + '"></i></span><span class="n num">' + i.v + (i.pct != null ? ' <small style="color:var(--mut)">' + n1(i.pct) + '%</small>' : '') + '</span></div>').join(''); };
 
 // ───────── renderização principal ─────────
-const TABS = [['dashboard', 'Dashboard', 'dash'], ['inscricoes', 'Inscrições', 'users'], ['calendario', 'Calendário', 'cal'], ['resultados', 'Resultados', 'res'], ['classificacao', 'Classificação', 'trophy']];
+const TABS = [['dashboard', 'Dashboard', 'dash'], ['classificacao', 'Classificação', 'trophy'], ['calendario', 'Calendário', 'cal'], ['resultados', 'Resultados', 'res'], ['inscricoes', 'Inscrições', 'users']];
 function navHTML() { return TABS.map(([k, l, i]) => '<a href="#' + k + '"' + (UI.tab === k ? ' aria-current="page"' : '') + '>' + ic(i) + '<span>' + l + '</span></a>').join(''); }
 function render() {
   const ae = document.activeElement, fid = ae && ae.id, sel = ae && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
