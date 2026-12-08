@@ -41,6 +41,8 @@ const UI = { tab: 'dashboard', cls: 'A',
 try { const sv = JSON.parse(localStorage.getItem('ltc2027ui') || '{}'); if (sv.cls === 'A' || sv.cls === 'B') UI.cls = sv.cls; if (sv.rkFull) UI.rk.full = true; } catch (e) { /* sem armazenamento local */ }
 const remember = () => { try { localStorage.setItem('ltc2027ui', JSON.stringify({ cls: UI.cls, rkFull: UI.rk.full })); } catch (e) { /* ignora */ } };
 const canEdit = () => !RO && MODE !== 'loading';
+// comandos que só o administrador vê e usa (visitantes e jogadores apenas consultam; o mandante lança o próprio resultado)
+const ADMIN_ONLY = ['admSec', 'auditMore', 'runTests', 'backup', 'import', 'demo', 'setting', 'exp', 'expRes', 'expCal', 'xcal', 'expPlayer'];
 // jogador inscrito com conta: lança só os próprios jogos como mandante, uma vez (correções só pelo administrador)
 const isPlayer = () => ROLE.role === 'player' && MODE === 'db';
 const canLaunch = m => isPlayer() && !!m && !m.result && !m.vacant && !!m.hId && m.hId === ROLE.player_id && S.classes[m.cls].status === 'publicado';
@@ -333,7 +335,10 @@ const TABS = [['dashboard', 'Dashboard', 'dash'], ['inscricoes', 'Inscrições',
 function navHTML() { return TABS.map(([k, l, i]) => '<a href="#' + k + '"' + (UI.tab === k ? ' aria-current="page"' : '') + '>' + ic(i) + '<span>' + l + '</span></a>').join(''); }
 function render() {
   const ae = document.activeElement, fid = ae && ae.id, sel = ae && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
-  $('#side').innerHTML = navHTML() + '<a href="#administracao"' + (UI.tab === 'administracao' ? ' aria-current="page"' : '') + '>' + ic('gear') + '<span>Configurações</span></a><div class="foot">Temporada 01/03 a 30/11/2027<br>' + (MODE === 'db' ? 'Base no Supabase' : MODE === 'demo' ? 'Modo demonstração' : 'Sem persistência') + (RO ? '<br>Somente leitura' : '') + '</div>';
+  document.body.classList.toggle('noadm', RO);
+  if (RO && UI.tab === 'administracao') { UI.tab = 'dashboard'; if (location.hash === '#administracao') history.replaceState(null, '', '#dashboard'); }
+  $('#gear').hidden = RO;
+  $('#side').innerHTML = navHTML() + (RO ? '' : '<a href="#administracao"' + (UI.tab === 'administracao' ? ' aria-current="page"' : '') + '>' + ic('gear') + '<span>Configurações</span></a>') + '<div class="foot">Temporada 01/03 a 30/11/2027<br>' + (MODE === 'db' ? 'Base no Supabase' : MODE === 'demo' ? 'Modo demonstração' : 'Sem persistência') + (RO ? '<br>Somente leitura' : '') + '</div>';
   $('#bottom').innerHTML = navHTML();
   $('#gear').innerHTML = ic('gear'); $('#gear').toggleAttribute('aria-current', UI.tab === 'administracao'); if (UI.tab === 'administracao') $('#gear').setAttribute('aria-current', 'page');
   $$('.seg [data-act=cls]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === UI.cls)));
@@ -767,10 +772,10 @@ function playerModal(id) {
 }
 
 // ═════════ CONFIGURAÇÕES E ADMINISTRAÇÃO ═════════
-const ADM = [['geral', 'Geral'], ['calendario', 'Calendário-base'], ['sorteios', 'Sorteios'], ['historico', 'Histórico'], ['backup', 'Backup e exportação'], ['temporada', 'Temporada'], ['testes', 'Testes'], ['demo', 'Demonstração']];
+const ADM = [['geral', 'Geral', 'gear', 'Competição, pontuação e regras'], ['calendario', 'Calendário-base', 'cal', 'Validações e mandos'], ['sorteios', 'Sorteios', 'shuffle', 'Posições e desempates'], ['historico', 'Histórico', 'clock', 'Auditoria das alterações'], ['backup', 'Backup e exportação', 'dl', 'Cópia de segurança e planilhas'], ['temporada', 'Temporada', 'trophy', 'Encerrar ou reabrir'], ['testes', 'Testes', 'check', 'Verificação automática'], ['demo', 'Demonstração', 'play', 'Base fictícia para treino']];
 function vAdm() {
   const A = UI.adm, E = canEdit();
-  let o = '<div class="head"><div><h2>Configurações e administração</h2><p class="sub">Regras protegidas, auditoria, backup e validações.</p></div></div><div class="tabs" role="tablist">' + ADM.map(([k, l]) => '<button role="tab" aria-selected="' + (A.sec === k) + '" data-act="admSec" data-v="' + k + '">' + l + '</button>').join('') + '</div>';
+  let o = '<div class="head"><div><h2>Configurações e administração</h2><p class="sub">Regras protegidas, auditoria, backup e validações.</p></div></div><nav class="admnav" aria-label="Seções de configuração">' + ADM.map(([k, l, i, d]) => '<button type="button" aria-pressed="' + (A.sec === k) + '" data-act="admSec" data-v="' + k + '">' + ic(i) + '<b>' + l + '</b><small>' + d + '</small></button>').join('') + '</nav>';
   if (A.sec === 'geral') {
     o += '<div class="grid g2"><div class="card"><h3>Competição</h3><div class="list">' + [['Nome', CFG.competition], ['Clube', CFG.club], ['Modalidade', 'Tênis individual'], ['Temporada', '01/03/2027 a 30/11/2027 (9 meses)'], ['Classes', 'A e B — classificações independentes'], ['Limite', '28 jogadores por classe (56 no total)'], ['Formato', 'Round Robin simples — 27 rodadas, 378 partidas por classe'], ['Limite mensal', '3 partidas por jogador por mês, sem acúmulo']].map(([a, b]) => '<div class="li"><span class="pos" style="width:120px">' + a + '</span><span class="grow">' + h(b) + '</span></div>').join('') + '</div></div>' +
       '<div class="card"><h3>Pontuação ' + ic('lock') + '</h3><div class="tw"><table><thead><tr><th>Resultado</th><th class="n">Vencedor</th><th class="n">Perdedor</th></tr></thead><tbody><tr><td>Vitória 2x0</td><td class="n">150</td><td class="n">0</td></tr><tr><td>Vitória 2x1</td><td class="n">100</td><td class="n">50</td></tr><tr><td>Vitória por W.O. (6x0 6x0)</td><td class="n">150</td><td class="n">−25</td></tr></tbody></table></div><p class="sub" style="margin-top:8px">Sets válidos: 6x0–6x4, 7x5, 7x6. Match tie-break até 10 pontos com diferença mínima de 2 (acima de 10, diferença exata de 2). Pontuação negativa é permitida.</p></div>' +
@@ -886,7 +891,7 @@ const ACT = {
   tieDraw: async el => { const ids = el.dataset.ids.split(','), per = periodObj();
     const a = await ask({ title: 'Sorteio de desempate', html: '<p>Jogadores: <b>' + ids.map(id => h(pn(id))).join(', ') + '</b>.</p><p>Período: ' + h(L.periodLabel(per)) + '. A ordem sorteada fica registrada e é preservada enquanto a condição do empate permanecer a mesma.</p>', ok: 'Realizar sorteio', reason: 'opt', check: 'Confirmo o sorteio administrativo de desempate' });
     if (a) op(L.tieBreakDraw(S, C(), per, ids, { reason: a.reason }), 'Sorteio de desempate registrado.'); },
-  admSec: el => { UI.adm.sec = el.dataset.v; render(); },
+  admSec: el => { UI.adm.sec = el.dataset.v; render(); const c = document.querySelector('#main .admnav'); if (c && window.innerWidth < 760) c.nextElementSibling && c.nextElementSibling.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
   auditMore: () => { UI.adm.lim += 100; render(); },
   setting: async el => { const k = el.dataset.k, to = !S.settings[k];
     const a = await ask({ title: 'Alterar regra', html: '<p>' + (k === 'mtbAsGame' ? 'Contabilização do match tie-break no saldo de games' : 'Antecipações e adiamentos entre meses') + ': <b>' + (to ? 'ativar' : 'desativar') + '</b>.</p>' + (L.started(S) ? '<p>A competição já começou: a classificação será recalculada integralmente.</p>' : ''), ok: 'Alterar', danger: L.started(S), reason: L.started(S) ? 'req' : 'opt', check: L.started(S) ? 'Confirmo a alteração de regra com impacto na classificação' : null });
@@ -929,6 +934,7 @@ const ACT = {
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el || el.disabled) return;
   const fn = ACT[el.dataset.act]; if (!fn) return;
+  if (RO && ADMIN_ONLY.includes(el.dataset.act)) { toast('Função restrita ao administrador.', true); return; }
   const mutating = !['cls', 'dscope', 'dbump', 'player', 'match', 'calMode', 'calSort', 'calMonth', 'calVac', 'resTab', 'mcell', 'rkFull', 'rkRow', 'admSec', 'auditMore', 'runTests', 'backup', 'demo', 'demoExit', 'exp', 'expRes', 'expCal', 'xcal', 'expPlayer', 'import'].includes(el.dataset.act);
   if (mutating && MODE === 'loading') { toast('Aguarde o carregamento da base salva.', true); return; }
   if (mutating && RO && !(el.dataset.act === 'result' && canLaunch(L.match(S, el.dataset.cls, +el.dataset.n)))) { toast(isPlayer() ? 'Você só pode lançar resultados dos seus jogos como mandante que ainda não têm placar.' : 'Visualização somente leitura.', true); return; }

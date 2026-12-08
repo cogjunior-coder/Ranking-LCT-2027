@@ -4,7 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ranking de Tênis LTC 2027</title>
-<link rel="icon" type="image/png" href="logo.png">
+<link rel="icon" type="image/png" sizes="64x64" href="favicon-64.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#1C3566">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ranking LTC">
+<meta name="application-name" content="Ranking LTC">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
 <style>
@@ -79,6 +86,16 @@ main{padding:20px max(2vw,14px) 90px;max-width:1500px;width:100%}
 .btn.ghost{border-color:transparent;background:none}
 .btn.sm{min-height:34px;padding:5px 10px;font-size:14px}
 .btn:disabled{opacity:.45;cursor:not-allowed}
+.admnav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:4px 0 18px}@media (max-width:900px){.admnav{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.admnav button{display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;column-gap:10px;row-gap:2px;align-items:center;text-align:left;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);cursor:pointer;font:inherit;min-height:64px;box-shadow:0 1px 2px rgba(28,53,102,.05)}
+.admnav button .i{grid-row:1/3;width:22px;height:22px;color:var(--acc)}
+.admnav button b{font-size:14px;line-height:1.2}
+.admnav button small{font-size:12px;color:var(--mut);line-height:1.25}
+.admnav button:hover{border-color:var(--acc)}
+.admnav button[aria-pressed=true]{border:2px solid var(--acc);background:var(--schBg);padding:11px 13px}
+.admnav button[aria-pressed=true] .i{color:var(--red)}
+@media (max-width:520px){.admnav{grid-template-columns:1fr 1fr;gap:8px}.admnav button{padding:10px;min-height:58px;column-gap:8px}.admnav button[aria-pressed=true]{padding:9px}.admnav button small{display:none}}
+body.noadm [data-act=exp],body.noadm [data-act=expRes],body.noadm [data-act=expCal],body.noadm [data-act=xcal],body.noadm [data-act=expPlayer],body.noadm [data-act=backup],body.noadm [data-act=demo],body.noadm #gear{display:none!important}
 #authBtn{background:transparent;color:#fff;border-color:rgba(255,255,255,.55)}#authBtn:hover{background:rgba(255,255,255,.12);border-color:#fff}
 :focus-visible{outline:3px solid var(--focus);outline-offset:2px}.top :focus-visible{outline-color:#fff}
 input,select,textarea{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:9px 11px;min-height:42px;font-size:16px;width:100%}
@@ -87,7 +104,7 @@ label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:60
 label.f>span{color:var(--mut)}
 .filters{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:12px}
 .tabs{display:flex;gap:4px;border-bottom:2px solid var(--line);margin-bottom:14px;overflow-x:auto}
-.tabs button{border:0;background:none;padding:10px 14px;font-weight:600;cursor:pointer;border-bottom:3px solid transparent;margin-bottom:-2px;white-space:nowrap;color:var(--mut)}
+.tabs button{flex:0 0 auto;border:0;background:none;padding:10px 14px;font-weight:600;cursor:pointer;border-bottom:3px solid transparent;margin-bottom:-2px;white-space:nowrap;color:var(--mut)}
 .tabs button[aria-selected=true]{color:var(--ink);border-color:var(--red)}
 .st{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:2px 9px;font-size:12.5px;font-weight:600;white-space:nowrap}
 .st::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}

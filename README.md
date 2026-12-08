@@ -77,3 +77,16 @@ Regras:
 - O jogador lança apenas os jogos em que é **mandante** (inclusive W.O.), uma vez por jogo. Correções e exclusões: só o administrador.
 - O site se atualiza sozinho a cada 20 segundos. Se dois usuários gravarem ao mesmo tempo, o lançamento do jogador nunca é sobrescrito: o administrador recebe um aviso para refazer a última alteração.
 - **Jogador esqueceu a senha:** em Authentication → Users, apague a conta dele; ele cria de novo pelo site (os resultados não são afetados).
+
+## Permissões
+
+- **Administrador** (usuários em `ltc_admins`): tudo — inscrições, sorteio, resultados, correções, Configurações, backup, exportações, demonstração e testes.
+- **Jogador inscrito com conta**: só consulta, e lança o resultado dos próprios jogos como mandante.
+- **Visitante**: só consulta. Configurações e botões de exportar ficam ocultos para jogadores e visitantes.
+
+## Ícone na tela inicial do celular
+
+O site tem manifesto de aplicativo (`manifest.json`) e ícones com o logo do LTC sobre fundo azul.
+- **iPhone (Safari):** botão Compartilhar → **Adicionar à Tela de Início**.
+- **Android (Chrome):** menu ⋮ → **Adicionar à tela inicial** (ou **Instalar app**).
+Abre em tela cheia, sem a barra do navegador. Se já tinha adicionado antes, remova o atalho antigo e adicione de novo para pegar o ícone novo.
