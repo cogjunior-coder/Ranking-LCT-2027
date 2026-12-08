@@ -11,6 +11,7 @@ Qualquer pessoa com o link consulta; só administradores (login) gravam.
 | `platform.js` | Liga o app ao Supabase (banco, login e downloads) |
 | `config.js` | **Você preenche** com a URL e a chave anon do seu projeto Supabase |
 | `supabase.sql` | Cria as tabelas e as regras de segurança no Supabase |
+| `supabase_jogadores.sql` | Contas de jogadores: dados privados (e-mail, CPF, telefone), cadastro conferindo e-mail + CPF e lançamento pelo mandante |
 
 ## 1. Supabase
 
@@ -60,3 +61,19 @@ Cada novo commit no GitHub publica uma nova versão automaticamente.
 ## Outros administradores
 
 Crie o usuário em *Authentication → Users* e rode o `insert into public.ltc_admins …` com o e-mail dele.
+
+## Contas de jogadores (e-mail + CPF)
+
+1. **SQL:** no SQL Editor, abra uma aba nova (+), cole o `supabase_jogadores.sql` inteiro e clique em **Run**.
+2. **Authentication → Sign In / Providers:**
+   - ligue **Allow new users to sign up** (o banco só vincula a conta se e-mail + CPF baterem com uma inscrição);
+   - em **Email**, desligue **Confirm email** (o envio de e-mails padrão do Supabase é limitado; a conferência de e-mail + CPF já faz o papel da confirmação).
+3. Suba os arquivos novos no GitHub (Add file → Upload files → Commit changes).
+4. No site, entre como administrador e complete **e-mail e CPF** de cada inscrito (Inscrições → editar). A coluna **Acesso** mostra: *Falta e-mail/CPF*, *Aguardando cadastro* ou *Conta criada*.
+5. Envie o link do site aos jogadores: **Entrar → Criar conta**, com o mesmo e-mail e CPF da inscrição.
+
+Regras:
+- E-mail, CPF e telefone ficam só na tabela privada `ltc_people`; visitantes e jogadores não veem.
+- O jogador lança apenas os jogos em que é **mandante** (inclusive W.O.), uma vez por jogo. Correções e exclusões: só o administrador.
+- O site se atualiza sozinho a cada 20 segundos. Se dois usuários gravarem ao mesmo tempo, o lançamento do jogador nunca é sobrescrito: o administrador recebe um aviso para refazer a última alteração.
+- **Jogador esqueceu a senha:** em Authentication → Users, apague a conta dele; ele cria de novo pelo site (os resultados não são afetados).

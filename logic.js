@@ -39,6 +39,17 @@ const isISODate = d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) &&
 const isTime = t => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
 const toMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
 const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+// CPF: guardado só com dígitos; validado pelos dígitos verificadores
+const cpfDigits = s => String(s || '').replace(/\D/g, '');
+function validCPF(s) {
+  const d = cpfDigits(s); if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  for (const k of [9, 10]) { let sum = 0; for (let i = 0; i < k; i++) sum += +d[i] * (k + 1 - i); const dv = (sum * 10) % 11 % 10; if (dv !== +d[k]) return false; }
+  return true;
+}
+const fmtCPF = s => { const d = cpfDigits(s); return d.length === 11 ? d.slice(0, 3) + '.' + d.slice(3, 6) + '.' + d.slice(6, 9) + '-' + d.slice(9) : d; };
+// Dados pessoais que nunca vão para os documentos públicos (ficam na tabela privada do administrador)
+const SENSITIVE = ['email', 'phone', 'cpf', 'access'];
+function scrub(o) { if (!o || typeof o !== 'object' || Array.isArray(o)) return o; const c = Object.assign({}, o); SENSITIVE.forEach(k => { delete c[k]; }); return c; }
 const clone = o => (o === undefined ? undefined : JSON.parse(JSON.stringify(o)));
 const MES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 // inscrição registrada por mês/ano: 'AAAA-MM' (ou data completa) → 'AAAA-MM-01'
@@ -236,7 +247,8 @@ function checkPlayerData(S, d, selfId) {
   if (!CFG.classes.includes(d.cls)) return 'Classe inválida.';
   if (!String(d.insc || '').trim()) return 'Informe o número de inscrição.';
   if (d.date && !monthStartOf(d.date)) return 'Mês/ano de inscrição inválido.';
-  if (d.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) return 'E-mail inválido.';
+  if (d.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(d.email).trim())) return 'E-mail inválido.';
+  if (d.cpf && !validCPF(d.cpf)) return 'CPF inválido (confira os dígitos).';
   const others = S.players.filter(p => p.id !== selfId);
   const same = others.find(p => norm(p.name) === norm(name));
   if (same) return same.cls === d.cls ? 'Inscrição duplicada: já existe jogador com este nome na Classe ' + same.cls + '.'
@@ -244,6 +256,7 @@ function checkPlayerData(S, d, selfId) {
   if (others.some(p => norm(p.insc) === norm(d.insc))) return 'Número de inscrição já utilizado.';
   if (others.some(p => p.cls === d.cls && norm(p.display) === norm(display))) return 'Nome de exibição já utilizado nesta classe.';
   if (d.email && others.some(p => p.email && norm(p.email) === norm(d.email))) return 'E-mail já cadastrado para outro jogador.';
+  if (d.cpf && others.some(p => p.cpf && cpfDigits(p.cpf) === cpfDigits(d.cpf))) return 'CPF já cadastrado para outro jogador.';
   return null;
 }
 function addPlayer(S, d) {
@@ -254,7 +267,7 @@ function addPlayer(S, d) {
   if (classPlayers(S, d.cls).length >= CFG.maxPerClass) return fail('Limite de 28 jogadores na Classe ' + d.cls + ' atingido.');
   const e = checkPlayerData(S, d); if (e) return fail(e);
   const p = { id: uid('J'), insc: String(d.insc).trim(), name: String(d.name).trim(), display: String(d.display).trim(),
-    cls: d.cls, phone: String(d.phone || '').trim(), email: String(d.email || '').trim(),
+    cls: d.cls, phone: String(d.phone || '').trim(), email: String(d.email || '').trim().toLowerCase(), cpf: cpfDigits(d.cpf),
     date: monthStartOf(d.date) || monthStartOf(nowISO().slice(0, 7)), status: 'ativo', obs: String(d.obs || '').trim(), createdAt: nowISO() };
   S.players.push(p); audit(S, 'Cadastro de jogador', 'Jogador ' + p.insc, null, p);
   if (late) { const a = assignVacancy(S, d.cls, p.id, d.randInt); return OK({ player: p, position: a.position }); }
@@ -271,8 +284,8 @@ function updatePlayer(S, id, d, reason) {
   }
   const e = checkPlayerData(S, merged, id); if (e) return fail(e);
   const before = clone(p);
-  ['insc', 'name', 'display', 'cls', 'phone', 'email', 'date', 'obs'].forEach(k => { p[k] = typeof merged[k] === 'string' ? merged[k].trim() : merged[k]; });
-  p.date = monthStartOf(p.date) || p.date;
+  ['insc', 'name', 'display', 'cls', 'phone', 'email', 'cpf', 'date', 'obs'].forEach(k => { p[k] = typeof merged[k] === 'string' ? merged[k].trim() : merged[k]; });
+  p.date = monthStartOf(p.date) || p.date; p.email = String(p.email || '').toLowerCase(); p.cpf = cpfDigits(p.cpf);
   audit(S, 'Alteração cadastral', 'Jogador ' + p.insc, before, p, reason);
   return OK({ player: p });
 }
@@ -576,6 +589,7 @@ function saveResult(S, cls, n, input, today, reason) {
   const r = { id: before ? before.id : uid('R'), n, month: v.playedMonth, date: input.date || '', type: ev.type, s1: ev.s1, s2: ev.s2, tb: ev.tb,
     winnerId: ev.winner === 'H' ? m.hId : m.aId, wo: ev.type === 'wo', woWinner: ev.type === 'wo' ? ev.winner : null,
     obs: String(input.obs || '').trim(), createdAt: before ? before.createdAt : nowISO(), updatedAt: nowISO() };
+  if (before && before.by) r.by = before.by;
   S.results[cls][n] = r;
   audit(S, editing ? 'Edição de resultado' : 'Inclusão de resultado', gameCode(cls, n), before, r, reason);
   return OK({ result: r, ev });
@@ -854,12 +868,12 @@ function dashboard(S, classes, scope, today) { // scope: 'season' | month index
 // ───────────────────────── Persistência: documentos ─────────────────────────
 function toDocs(S) {
   const docs = {
-    core: { schema: S.schema, settings: S.settings, base: S.base, classes: S.classes, players: S.players, draws: S.draws, tieDraws: S.tieDraws, meta: S.meta,
+    core: { schema: S.schema, settings: S.settings, base: S.base, classes: S.classes, players: S.players.map(scrub), draws: S.draws, tieDraws: S.tieDraws, meta: S.meta,
       auditChunks: Math.ceil(S.audit.length / CFG.auditChunk) },
     sch_A: { items: S.sched.A }, sch_B: { items: S.sched.B }, res_A: { items: S.results.A }, res_B: { items: S.results.B },
   };
   Object.entries(S.photos || {}).forEach(([id, data]) => { docs['photo_' + id] = { id, data }; });
-  for (let i = 0; i < docs.core.auditChunks; i++) docs['audit_' + pad(i + 1, 4)] = { items: S.audit.slice(i * CFG.auditChunk, (i + 1) * CFG.auditChunk) };
+  for (let i = 0; i < docs.core.auditChunks; i++) docs['audit_' + pad(i + 1, 4)] = { items: S.audit.slice(i * CFG.auditChunk, (i + 1) * CFG.auditChunk).map(a => Object.assign({}, a, { before: scrub(a.before), after: scrub(a.after) })) };
   return docs;
 }
 function fromDocs(map) {
@@ -868,7 +882,7 @@ function fromDocs(map) {
     tieDraws: core.tieDraws || [], meta: core.meta || {}, sched: { A: (map.sch_A || {}).items || {}, B: (map.sch_B || {}).items || {} },
     results: { A: (map.res_A || {}).items || {}, B: (map.res_B || {}).items || {} }, audit: [], photos: {} };
   Object.keys(map).forEach(k => { if (k.startsWith('photo_') && map[k] && validPhoto(map[k].data)) S.photos[map[k].id] = map[k].data; });
-  for (let i = 1; i <= (core.auditChunks || 0); i++) { const d = map['audit_' + pad(i, 4)]; if (d && d.items) S.audit.push(...d.items); }
+  Object.keys(map).filter(k => /^audit_\d{4}$/.test(k)).sort().forEach(k => { const d = map[k]; if (d && d.items) S.audit.push(...d.items); });
   return clone(S);
 }
 
@@ -882,7 +896,7 @@ const monthBar = mi => hsl2hex(MHUE[mi], 0.6, 0.52);
 const monthTint = (mi, p) => mixWhite(hsl2hex(MHUE[mi], 0.7, 0.55), p);
 const roundTint = m => monthTint(m.month, ROUND_MIX[(m.round - 1) % 3]);
 
-const API = { MHUE, monthBar, monthTint, roundTint, CFG, MONTHS, STATUS_LABEL, MATCH_STATUS_LABEL, CRIT, pad, gameCode, roundOf, monthOfRound, monthOfGame, monthOfDate, isISODate, isTime, norm, clone, fmtDate, fmtMonthYear, monthStartOf, MES, uid,
+const API = { cpfDigits, validCPF, fmtCPF, SENSITIVE, scrub, MHUE, monthBar, monthTint, roundTint, CFG, MONTHS, STATUS_LABEL, MATCH_STATUS_LABEL, CRIT, pad, gameCode, roundOf, monthOfRound, monthOfGame, monthOfDate, isISODate, isTime, norm, clone, fmtDate, fmtMonthYear, monthStartOf, MES, uid,
   cryptoInt, fisherYates, mulberry32, circlePairs, generateBase, validateBase, balanceReport, baseGame, newState, classStatus, isPublished, classPlayers, activeCount,
   playerById, currentDraw, posMap, positionOf, nextInscription, addPlayer, updatePlayer, deletePlayer, setPlayerStatus, closeRegistrations, reopenRegistrations,
   canDraw, doDraw, validateDraw, canPublish, publish, cancelPublication, match, allMatches, matchStatus, monthEnded, scheduleMatch, unscheduleMatch,

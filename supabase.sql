@@ -46,3 +46,12 @@ create policy "ltc_admins ve a si mesmo" on public.ltc_admins
 -- 4) Depois de criar o seu usuário em Authentication → Users → Add user,
 --    troque o e-mail abaixo pelo seu e rode só esta linha:
 -- insert into public.ltc_admins (user_id) select id from auth.users where email = 'seu-email@exemplo.com';
+
+-- 5) Permissões de acesso pela API (necessárias em projetos novos do Supabase)
+grant usage on schema public to anon, authenticated;
+grant select on public.ltc_docs to anon, authenticated;
+grant insert, update, delete on public.ltc_docs to authenticated;
+grant select on public.ltc_admins to authenticated;
+grant execute on function public.ltc_is_admin() to anon, authenticated;
+
+-- 6) Depois deste arquivo, rode também o supabase_jogadores.sql (contas de jogadores, CPF e lançamento pelo mandante).

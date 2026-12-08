@@ -200,7 +200,8 @@ t(84, 'Backup', 'Restauração de backup', () => { const b = JSON.parse(JSON.str
 t(85, 'Backup', 'Bloqueio de backup inválido', () => { const b = JSON.parse(JSON.stringify(L.exportBackup(big()))); b.data.base.games[0][2] = b.data.base.games[0][1]; yes(!L.validateBackup(b).ok);
   const c = JSON.parse(JSON.stringify(L.exportBackup(big()))); c.data.results.A['1'].s1 = [6, 5]; yes(!L.validateBackup(c).ok); yes(!L.validateBackup({ foo: 1 }).ok); yes(!L.validateBackup(null).ok); });
 t(86, 'Backup', 'Preservação dos dados entre sessões (documentos persistidos)', () => { const S = big(); const S2 = L.fromDocs(JSON.parse(JSON.stringify(L.toDocs(S))));
-  ['players', 'results', 'sched', 'draws', 'classes', 'settings', 'base'].forEach(k => eq(JSON.stringify(S2[k]), JSON.stringify(S[k]), k)); eq(S2.audit.length, S.audit.length); });
+  ['results', 'sched', 'draws', 'classes', 'settings', 'base'].forEach(k => eq(JSON.stringify(S2[k]), JSON.stringify(S[k]), k)); eq(S2.audit.length, S.audit.length);
+  eq(JSON.stringify(S2.players), JSON.stringify(S.players.map(L.scrub)), 'players (sem dados pessoais)'); });
 t(87, 'Backup', 'Preservação do calendário e do sorteio após restauração', () => { const r = L.restoreBackup(JSON.parse(JSON.stringify(L.exportBackup(big())))).state;
   eq(JSON.stringify(r.base.games), JSON.stringify(big().base.games)); eq(JSON.stringify(L.posMap(r, 'A')), JSON.stringify(L.posMap(big(), 'A'))); eq(L.classStatus(r, 'A'), 'andamento'); });
 // Regra do mês de realização (inscrições tardias)
@@ -270,6 +271,27 @@ t(101, 'Classe incompleta', 'Controle mensal desconta jogos contra Bye (2 jogos 
   yes(pid, 'nenhum jogador com 2 jogos e 1 Bye'); L.playerMatches(S, 'B', pid).filter(m => m.month === mi && !m.vacant).forEach(m => win(S, 'B', m, pid));
   const r = L.monthlyControl(S, 'B').find(x => x.id === pid); eq(r.months[mi] + '/' + r.planned[mi], '2/2'); eq(L.monthCellClass(2, 2), 'c3'); eq(L.monthCellClass(2, 3), 'c2'); eq(L.monthCellClass(1, 3), 'c2'); eq(L.monthCellClass(0, 3, true), 'cr'); eq(L.monthCellClass(0, 3, false), 'cn'); eq(L.monthCellClass(0, 0), 'cn');
   eq(L.computeStats(S, 'B', { mode: 'season' }).stats[pid].pts, 300); yes(r.plannedTotal < 27); });
+
+t(102, 'Acesso dos jogadores', 'CPF: validação dos dígitos e formatação', () => {
+  yes(L.validCPF('529.982.247-25') && L.validCPF('52998224725'), 'CPF válido recusado'); yes(!L.validCPF('529.982.247-24') && !L.validCPF('111.111.111-11') && !L.validCPF('123'), 'CPF inválido aceito');
+  eq(L.fmtCPF('52998224725'), '529.982.247-25'); eq(L.cpfDigits(' 529.982.247-25 '), '52998224725'); });
+t(103, 'Acesso dos jogadores', 'Cadastro guarda CPF só com dígitos e bloqueia CPF inválido ou repetido', () => { const S = L.newState();
+  const a = L.addPlayer(S, { cls: 'A', insc: 'A-01', name: 'Primeiro Jogador', display: 'Primeiro', email: 'Um@Clube.com', cpf: '529.982.247-25' }); yes(a.ok, a.error); eq(a.player.cpf, '52998224725'); eq(a.player.email, 'um@clube.com');
+  const b = L.addPlayer(S, { cls: 'B', insc: 'B-01', name: 'Segundo Jogador', display: 'Segundo', email: 'dois@clube.com', cpf: '52998224725' }); yes(!b.ok && /CPF já cadastrado/.test(b.error), b.error);
+  const c = L.addPlayer(S, { cls: 'B', insc: 'B-01', name: 'Segundo Jogador', display: 'Segundo', email: 'dois@clube.com', cpf: '123.456.789-00' }); yes(!c.ok && /CPF inválido/.test(c.error), c.error);
+  const e = L.updatePlayer(S, a.player.id, { cpf: '111.444.777-35' }); yes(e.ok, e.error); eq(a.player.cpf, '11144477735'); });
+t(104, 'Acesso dos jogadores', 'Documentos públicos não levam CPF, e-mail nem telefone (nem no histórico)', () => { const S = L.newState();
+  const a = L.addPlayer(S, { cls: 'A', insc: 'A-01', name: 'Privado da Silva', display: 'Privado', email: 'p@x.com', cpf: '52998224725', phone: '51999990000' }); yes(a.ok, a.error);
+  L.updatePlayer(S, a.player.id, { phone: '51988887777' }, 'troca');
+  const json = JSON.stringify(L.toDocs(S)); yes(!/52998224725|p@x\.com|5199999|5198888/.test(json), 'dado sensível no documento público');
+  eq(S.players[0].cpf, '52998224725', 'dado em memória do administrador foi apagado'); });
+t(105, 'Acesso dos jogadores', 'Histórico carrega todos os blocos gravados, mesmo além do contador do núcleo', () => { const S = fill(L.newState(), 'A', 3);
+  const d = JSON.parse(JSON.stringify(L.toDocs(S))); const n = d.core.auditChunks; d['audit_' + L.pad(n + 1, 4)] = { items: [{ id: 'Lx', ts: '2027-03-05T10:00:00Z', op: 'Inclusão de resultado (lançado pelo mandante)', entity: 'A-001', before: null, after: null, reason: '' }] };
+  const S2 = L.fromDocs(d); eq(S2.audit.length, S.audit.length + 1); eq(S2.audit[S2.audit.length - 1].id, 'Lx'); });
+t(106, 'Acesso dos jogadores', 'Correção do administrador mantém o registro de quem lançou', () => { const S = fill(L.newState(), 'A'); L.closeRegistrations(S, 'A'); L.doDraw(S, 'A'); L.publish(S, 'A');
+  const m = L.match(S, 'A', 1); const r = L.saveResult(S, 'A', 1, { type: 'played', month: 0, s1: [6, 3], s2: [6, 4] }, END); yes(r.ok, r.error);
+  S.results.A[1].by = { role: 'mandante', playerId: m.hId, name: 'X' };
+  const e = L.saveResult(S, 'A', 1, { type: 'played', month: 0, s1: [6, 3], s2: [6, 2] }, END, 'placar digitado errado'); yes(e.ok, e.error); eq(S.results.A[1].by.playerId, m.hId); eq(S.results.A[1].s2.join('x'), '6x2'); });
 
 function run() {
   G = null; const out = [];

@@ -27,7 +27,8 @@ const IC = {
 const ic = k => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + IC[k] + '</svg>';
 
 // ───────── estado ─────────
-let S = null, MODE = 'loading', TODAY = localToday(), RO = false, OFFICIAL = null, DB = null, DL = null, USER = null;
+let S = null, MODE = 'loading', TODAY = localToday(), RO = false, OFFICIAL = null, DB = null, DL = null, USER = null, ROLE = { role: 'visitor' };
+let RAW = {}, PEOPLE_SAVED = {}, PENDING = 0, CONFLICT = false, SYNC_T = null;
 let lastSaved = {}, saveChain = Promise.resolve(), saveInfo = { state: 'idle', at: null, err: null };
 const UI = { tab: 'dashboard', cls: 'A',
   dash: { scope: null, period: 'geral' },
@@ -40,6 +41,9 @@ const UI = { tab: 'dashboard', cls: 'A',
 try { const sv = JSON.parse(localStorage.getItem('ltc2027ui') || '{}'); if (sv.cls === 'A' || sv.cls === 'B') UI.cls = sv.cls; if (sv.rkFull) UI.rk.full = true; } catch (e) { /* sem armazenamento local */ }
 const remember = () => { try { localStorage.setItem('ltc2027ui', JSON.stringify({ cls: UI.cls, rkFull: UI.rk.full })); } catch (e) { /* ignora */ } };
 const canEdit = () => !RO && MODE !== 'loading';
+// jogador inscrito com conta: lança só os próprios jogos como mandante, uma vez (correções só pelo administrador)
+const isPlayer = () => ROLE.role === 'player' && MODE === 'db';
+const canLaunch = m => isPlayer() && !!m && !m.result && !m.vacant && !!m.hId && m.hId === ROLE.player_id && S.classes[m.cls].status === 'publicado';
 const C = () => UI.cls;
 
 // ───────── capacidades da plataforma ─────────
@@ -49,17 +53,60 @@ async function boot() {
   S = L.newState(); render();
   const [db, user, dl] = await Promise.all([cap('db'), cap('user'), cap('downloads')]);
   DB = db; DL = dl; USER = user;
-  if (user) { try { if ((await user.isOwner()) === false) RO = true; } catch (e) { /* decide na gravação */ } }
+  if (user) { try { if (user.profile) ROLE = await user.profile(); if ((await user.isOwner()) === false) RO = true; } catch (e) { /* decide na gravação */ } }
+  if (ROLE.role === 'player' && (ROLE.cls === 'A' || ROLE.cls === 'B')) UI.cls = ROLE.cls;
   if (!db) { MODE = 'memory'; render(); return; }
   let done = false; const timer = setTimeout(() => { if (!done) { saveInfo.err = 'Os dados salvos ainda não puderam ser acessados. Aguardando conexão…'; render(); } }, 10000);
   try {
     const snap = await db.collection('ltc').get(); done = true; clearTimeout(timer);
-    const map = {}; snap.docs.forEach(d => { map[d.id] = d.data(); });
-    const loaded = L.fromDocs(map);
-    if (loaded) { S = loaded; Object.entries(map).forEach(([k, v]) => { lastSaved[k] = JSON.stringify(v); }); }
+    RAW = {}; snap.docs.forEach(d => { RAW[d.id] = d.data(); });
+    applyRaw(true);
     MODE = 'db'; saveInfo.err = null;
-  } catch (e) { done = true; clearTimeout(timer); MODE = 'memory'; saveInfo.err = 'Falha ao carregar os dados salvos (' + (e && e.code || 'erro') + '). Nada será gravado nesta sessão para não sobrescrever a base.'; }
+    if (ROLE.role === 'admin' && !RO) {
+      try { await loadPeople(); }
+      catch (e) { RO = true; saveInfo.err = 'Banco desatualizado: rode o arquivo supabase_jogadores.sql no SQL Editor do Supabase. Até lá, a base fica em modo leitura.'; toast(saveInfo.err, true); }
+    }
+  } catch (e) { done = true; clearTimeout(timer); MODE = 'memory';
+    saveInfo.err = e && e.code === '42703' ? 'Banco desatualizado: rode o arquivo supabase_jogadores.sql no SQL Editor do Supabase e recarregue a página.' : 'Falha ao carregar os dados salvos (' + (e && e.code || 'erro') + '). Nada será gravado nesta sessão para não sobrescrever a base.'; }
   render();
+  if (MODE === 'db') { if (ROLE.role === 'admin' && !RO) save(); startSync(); }
+}
+// monta o estado a partir dos documentos lidos; guarda a forma canônica para comparar nas gravações
+function applyRaw(first) {
+  const loaded = L.fromDocs(RAW); if (!loaded) return false;
+  const priv = {}; if (S) S.players.forEach(p => { priv[p.id] = { email: p.email, cpf: p.cpf, phone: p.phone, access: p.access }; });
+  S = loaded; if (!first) S.players.forEach(p => { if (priv[p.id]) Object.assign(p, priv[p.id]); });
+  lastSaved = {}; const d = L.toDocs(S);
+  Object.keys(RAW).forEach(k => { lastSaved[k] = k in d ? JSON.stringify(d[k]) : '\u0000'; });
+  // base antiga com e-mail/telefone no documento público: força regravar o núcleo já sem os dados pessoais
+  if (RAW.core && (RAW.core.players || []).some(p => p.email || p.phone || p.cpf)) lastSaved.core = '\u0000';
+  return true;
+}
+// dados pessoais (tabela privada, só administrador)
+const personRow = p => ({ player_id: p.id, cls: p.cls, name: p.name, email: p.email ? String(p.email).trim().toLowerCase() : null, cpf: p.cpf ? L.cpfDigits(p.cpf) : null, phone: p.phone || '' });
+async function loadPeople() {
+  const rows = await window.LTC_API.people.list(), by = {};
+  rows.forEach(r => { by[r.player_id] = r; });
+  PEOPLE_SAVED = {};
+  S.players.forEach(p => { const r = by[p.id];
+    if (r) { p.email = r.email || p.email || ''; p.cpf = r.cpf || p.cpf || ''; p.phone = r.phone || p.phone || ''; p.access = r.user_id ? { at: r.linked_at } : null; } else p.access = null; });
+  rows.forEach(r => { PEOPLE_SAVED[r.player_id] = JSON.stringify({ player_id: r.player_id, cls: r.cls, name: r.name, email: r.email || null, cpf: r.cpf || null, phone: r.phone || '' }); });
+}
+// atualização automática: confere a versão dos documentos e recarrega só o que mudou (ex.: um jogador lançou um resultado)
+function startSync() { if (SYNC_T) return; SYNC_T = setInterval(() => { syncNow(); }, 20000); document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); }); }
+async function syncNow(force) {
+  if (MODE !== 'db' || !DB || !DB.revs) return false;
+  if (!force && (PENDING > 0 || MODALS.length || document.hidden)) return false;
+  try {
+    const now = await DB.revs('ltc'), known = DB.known('ltc');
+    const changed = Object.keys(now).filter(k => now[k] !== known[k]), gone = Object.keys(known).filter(k => !(k in now));
+    if (!changed.length && !gone.length) return false;
+    if (changed.length) { const snap = await DB.collection('ltc').get(changed); snap.docs.forEach(d => { RAW[d.id] = d.data(); }); }
+    gone.forEach(k => { delete RAW[k]; });
+    if (!applyRaw(false)) return false;
+    if (ROLE.role === 'admin' && !RO) { try { const rows = await window.LTC_API.people.list(); const acc = {}; rows.forEach(r => { acc[r.player_id] = r.user_id ? { at: r.linked_at } : null; }); S.players.forEach(p => { p.access = acc[p.id] || null; }); } catch (e) { /* mantém */ } }
+    render(); return true;
+  } catch (e) { return false; }
 }
 async function writeDoc(k, body) {
   const ref = DB.doc('ltc/' + k);
@@ -73,14 +120,29 @@ function save() {
   const docs = L.toDocs(S), jobs = [];
   Object.entries(docs).forEach(([k, v]) => { const s = JSON.stringify(v); if (lastSaved[k] !== s) jobs.push([k, v, s]); });
   Object.keys(lastSaved).forEach(k => { if (!(k in docs)) jobs.push([k, null, null]); });
-  if (!jobs.length) return;
-  saveInfo.state = 'saving'; paintSave();
+  let pj = null;
+  if (ROLE.role === 'admin' && window.LTC_API && window.LTC_API.enabled) {
+    const rows = S.players.map(personRow), up = rows.filter(r => PEOPLE_SAVED[r.player_id] !== JSON.stringify(r)), del = Object.keys(PEOPLE_SAVED).filter(id => !S.players.some(p => p.id === id));
+    if (up.length || del.length) pj = { up, del };
+  }
+  if (!jobs.length && !pj) return;
+  saveInfo.state = 'saving'; paintSave(); PENDING++;
+  if (pj) saveChain = saveChain.then(async () => {
+    try { await window.LTC_API.people.remove(pj.del); await window.LTC_API.people.upsert(pj.up);
+      pj.del.forEach(id => { delete PEOPLE_SAVED[id]; }); pj.up.forEach(r => { PEOPLE_SAVED[r.player_id] = JSON.stringify(r); }); }
+    catch (e) { saveInfo.state = 'err'; saveInfo.err = e && e.code === 'conflict' ? 'E-mail ou CPF já usado por outra inscrição: dados pessoais não salvos. Corrija o cadastro.' : 'Falha ao salvar e-mail/CPF/telefone (' + (e && e.code || 'erro') + ').'; toast(saveInfo.err, true); }
+  });
   jobs.forEach(([k, v, s]) => { saveChain = saveChain.then(async () => {
-    try { await writeDoc(k, v); if (s === null) delete lastSaved[k]; else lastSaved[k] = s; saveInfo.state = 'ok'; saveInfo.at = new Date(); saveInfo.err = null; }
+    try { await writeDoc(k, v); if (s === null) delete lastSaved[k]; else lastSaved[k] = s; if (saveInfo.state !== 'err') { saveInfo.state = 'ok'; saveInfo.err = null; } saveInfo.at = new Date(); }
     catch (e) { saveInfo.state = 'err'; const c = e && e.code;
-      saveInfo.err = c === 'invalid_argument' ? 'Sem permissão de gravação nesta base (somente leitura).' : c === 'quota_exceeded' ? 'Limite de armazenamento atingido. Exporte um backup.' : 'Falha ao salvar (' + (c || 'erro') + '). Exporte um backup.';
-      if (c === 'invalid_argument') RO = true; toast(saveInfo.err, true); render(); }
+      if (c === 'conflict') { CONFLICT = true; saveInfo.err = 'Os dados foram alterados por outro usuário (por exemplo, um jogador lançou um resultado) enquanto você editava. A tela foi atualizada: confira e refaça a última alteração.'; }
+      else saveInfo.err = c === 'invalid_argument' ? 'Sem permissão de gravação nesta base (somente leitura).' : c === 'quota_exceeded' ? 'Limite de armazenamento atingido. Exporte um backup.' : 'Falha ao salvar (' + (c || 'erro') + '). Exporte um backup.';
+      if (c === 'invalid_argument') RO = true; if (c !== 'conflict') { toast(saveInfo.err, true); render(); } }
     paintSave(); }); });
+  saveChain = saveChain.then(async () => { PENDING = Math.max(0, PENDING - 1);
+    if (CONFLICT) { CONFLICT = false; await syncNow(true); toast(saveInfo.err, true); }
+    else if (saveInfo.state === 'saving') saveInfo.state = 'ok';
+    paintSave(); });
 }
 function paintSave() {
   const el = $('#saveInd'); if (!el) return;
@@ -282,7 +344,9 @@ function render() {
   if (MODE === 'memory') b += '<div class="bar warn">' + ic('alert') + ' <span>' + h(saveInfo.err || 'Armazenamento persistente indisponível nesta visualização.') + ' Os dados existem apenas nesta sessão — exporte o backup (Configurações → Backup) regularmente.</span></div>';
   if (MODE === 'loading') b += '<div class="bar info">' + ic('clock') + ' ' + h(saveInfo.err || 'Carregando a base salva… as alterações ficam disponíveis em instantes.') + '</div>';
   if (MODE === 'db' && saveInfo.state === 'err') b += '<div class="bar warn">' + ic('alert') + ' ' + h(saveInfo.err) + '</div>';
-  if (RO && MODE !== 'loading') b += '<div class="bar info">' + ic('lock') + ' Visualização somente leitura.</div>';
+  if (MODE === 'db' && ROLE.role === 'player') b += '<div class="bar info">' + ic('users') + ' <span>Olá, <b>' + h(pn(ROLE.player_id) || ROLE.name || '') + '</b>! Você pode lançar os resultados dos seus jogos como <b>mandante</b> em Resultados → Meus jogos. Correções são feitas pelo administrador.</span></div>';
+  else if (MODE === 'db' && ROLE.role === 'unlinked') b += '<div class="bar warn">' + ic('alert') + ' <span>Sua conta (' + h(ROLE.email || '') + ') não está vinculada a uma inscrição. Confira com o administrador se o e-mail e o CPF da inscrição são os mesmos usados na conta.</span></div>';
+  else if (RO && MODE !== 'loading') b += '<div class="bar info">' + ic('lock') + ' Visualização somente leitura.</div>';
   $('#banner').innerHTML = b;
   const V = { dashboard: vDash, inscricoes: vIns, calendario: vCal, resultados: vRes, classificacao: vRank, administracao: vAdm }[UI.tab] || vDash;
   for (const k in CHARTS) delete CHARTS[k];
@@ -307,7 +371,7 @@ function vDash() {
     return '<div class="list">' + st.rows.slice(0, 5).map(r => '<div class="li"><span class="medal' + (r.pos <= 3 ? ' m' + r.pos : '') + '">' + r.pos + '</span>' + av(r.id, 32) + '<span class="grow">' + plink(r.id) + (r.pending ? ' <span class="tag tie">empate</span>' : '') + '</span><span class="num" style="font-size:18px;font-weight:700">' + r.pts + '</span><span class="pos">' + r.v + 'V ' + r.d + 'D</span></div>').join('') + '</div>'; };
   const em = geral ? rm : pm, P = []; classes.forEach(c => { if (L.isPublished(S, c)) L.allMatches(S, c).filter(m => L.eligibleIn(S, c, m, em)).forEach(m => P.push(m)); });
   P.sort((a, b) => a.cls.localeCompare(b.cls) || a.n - b.n);
-  const pend = P.length ? '<div class="list" style="max-height:420px;overflow:auto">' + P.map(m => '<div class="li mo r' + ((m.round - 1) % 3 + 1) + '" style="cursor:pointer;--mh:' + MHUE[m.month] + '" data-act="' + (canEdit() && S.classes[m.cls].status !== 'encerrada' ? 'result' : 'match') + '" data-cls="' + m.cls + '" data-n="' + m.n + '"><span class="code">' + m.code + '</span><span class="grow">' + h(pn(m.hId)) + ' × ' + h(pn(m.aId)) + '</span>' + (m.month !== em ? '<span class="tag wo" title="Jogo atrasado liberado">atrasado · ' + MONTHS[m.month].short + '</span>' : '') + '<span class="pos">R' + L.pad(m.round) + '</span></div>').join('') + '</div>'
+  const pend = P.length ? '<div class="list" style="max-height:420px;overflow:auto">' + P.map(m => '<div class="li mo r' + ((m.round - 1) % 3 + 1) + '" style="cursor:pointer;--mh:' + MHUE[m.month] + '" data-act="' + ((canEdit() && S.classes[m.cls].status !== 'encerrada') || canLaunch(m) ? 'result' : 'match') + '" data-cls="' + m.cls + '" data-n="' + m.n + '"><span class="code">' + m.code + '</span><span class="grow">' + h(pn(m.hId)) + ' × ' + h(pn(m.aId)) + '</span>' + (m.month !== em ? '<span class="tag wo" title="Jogo atrasado liberado">atrasado · ' + MONTHS[m.month].short + '</span>' : '') + '<span class="pos">R' + L.pad(m.round) + '</span></div>').join('') + '</div>'
     : '<p class="empty">' + (classes.some(c => L.isPublished(S, c)) ? 'Nenhuma partida elegível em ' + MONTHS[em].name + '.' : 'Calendário ainda não publicado.') + '</p>';
   const lastM = geral ? rm : pm, evo = [];
   if (L.isPublished(S, scope)) for (let mi = 0; mi <= lastM; mi++) { const st = L.standings(S, scope, { mode: 'upto', m: mi }); if (st.list.length) evo.push({ mi, pos: Object.fromEntries(st.rows.map(r => [r.id, r.pos])), rows: st.rows }); }
@@ -351,6 +415,12 @@ function classCard(cls) {
     '<div class="prog" role="progressbar" aria-valuenow="' + n + '" aria-valuemin="0" aria-valuemax="28" aria-label="Ocupação das vagas da Classe ' + cls + '"><i style="width:' + (n / 28 * 100) + '%"></i></div>' +
     '<div class="row" style="margin-top:12px">' + btns + '</div>' + why + '</div>';
 }
+const SHOWACC = () => ROLE.role === 'admin' && MODE === 'db' && !RO;
+function accessTag(p) {
+  if (p.access) return '<span class="st ativo" title="Conta criada' + (p.access.at ? ' em ' + h(fmtTs(p.access.at)) : '') + '">Conta criada</span>';
+  if (!p.email || !p.cpf) return '<span class="tag wo" title="Sem e-mail ou CPF o jogador não consegue criar a conta">Falta e-mail/CPF</span>';
+  return '<span class="st pendente" title="Inscrição pronta; o jogador ainda não criou a conta">Aguardando cadastro</span>';
+}
 function vIns() {
   const F = UI.ins, E = canEdit();
   let ps = S.players.filter(p => (F.cls === 'all' || p.cls === F.cls) && (F.st === 'all' || p.status === F.st) && (!F.q || L.norm(p.name + ' ' + p.display + ' ' + p.insc).includes(L.norm(F.q))));
@@ -361,9 +431,9 @@ function vIns() {
   o += '<div class="card" style="margin-top:14px"><h3>Jogadores inscritos</h3><div class="filters"><label class="f"><span>Pesquisar por nome</span><input id="insQ" data-f="ins.q" value="' + h(F.q) + '" placeholder="Nome ou nº de inscrição"></label>' +
     '<label class="f"><span>Classe</span><select data-f="ins.cls" id="insC"><option value="all">Todas</option><option value="A"' + (F.cls === 'A' ? ' selected' : '') + '>Classe A</option><option value="B"' + (F.cls === 'B' ? ' selected' : '') + '>Classe B</option></select></label>' +
     '<label class="f"><span>Status</span><select data-f="ins.st" id="insS"><option value="all">Todos</option><option value="ativo"' + (F.st === 'ativo' ? ' selected' : '') + '>Ativo</option><option value="inativo"' + (F.st === 'inativo' ? ' selected' : '') + '>Inativo</option></select></label></div>';
-  o += ps.length ? '<div class="tw"><table><thead><tr><th>Nº inscrição</th><th>Jogador</th><th class="c">Classe</th><th class="hide-m">Inscrição</th><th class="n">Posição sorteada</th><th>Status</th><th>Ações</th></tr></thead><tbody>' +
+  o += ps.length ? '<div class="tw"><table><thead><tr><th>Nº inscrição</th><th>Jogador</th><th class="c">Classe</th><th class="hide-m">Inscrição</th><th class="n">Posição sorteada</th><th>Status</th>' + (SHOWACC() ? '<th>Acesso</th>' : '') + '<th>Ações</th></tr></thead><tbody>' +
     ps.map(p => { const pos = L.positionOf(S, p.cls, p.id), pre = ['abertas', 'encerradas'].includes(S.classes[p.cls].status);
-      return '<tr><td class="code">' + h(p.insc) + '</td><td><div class="row" style="flex-wrap:nowrap;gap:0">' + av(p.id, 34) + '<div>' + plink(p.id) + '<div class="pos">' + h(p.name) + '</div></div></div></td><td class="c">' + p.cls + '</td><td class="hide-m">' + L.fmtMonthYear(p.date) + '</td><td class="n num">' + (pos ? L.pad(pos) : '—') + '</td><td><span class="st ' + p.status + '">' + (p.status === 'ativo' ? 'Ativo' : 'Inativo') + '</span></td><td><div class="row" style="flex-wrap:nowrap">' +
+      return '<tr><td class="code">' + h(p.insc) + '</td><td><div class="row" style="flex-wrap:nowrap;gap:0">' + av(p.id, 34) + '<div>' + plink(p.id) + '<div class="pos">' + h(p.name) + '</div></div></div></td><td class="c">' + p.cls + '</td><td class="hide-m">' + L.fmtMonthYear(p.date) + '</td><td class="n num">' + (pos ? L.pad(pos) : '—') + '</td><td><span class="st ' + p.status + '">' + (p.status === 'ativo' ? 'Ativo' : 'Inativo') + '</span></td>' + (SHOWACC() ? '<td>' + accessTag(p) + '</td>' : '') + '<td><div class="row" style="flex-wrap:nowrap">' +
         (E ? '<button class="btn sm" data-act="editPlayer" data-id="' + h(p.id) + '" title="Editar">' + ic('edit') + '</button>' + (pre ? '<button class="btn sm dan" data-act="delPlayer" data-id="' + h(p.id) + '" title="Excluir">' + ic('trash') + '</button>'
           : '<button class="btn sm" data-act="togglePlayer" data-id="' + h(p.id) + '">' + (p.status === 'ativo' ? 'Inativar' : 'Reativar') + '</button>') : '') + '</div></td></tr>'; }).join('') + '</tbody></table></div>'
     : '<p class="empty">' + (S.players.length ? 'Nenhum jogador encontrado com os filtros atuais.' : 'Nenhum jogador inscrito. Use “Novo cadastro” para começar.') + '</p>';
@@ -386,7 +456,7 @@ function regMonthOpts(sel) {
 function playerForm(p) {
   const canAdd = c => S.classes[c].status === 'abertas' || (['sorteio', 'publicado'].includes(S.classes[c].status) && L.vacantPositions(S, c).length > 0);
   const isNew = !p, cls = p ? p.cls : (canAdd(C()) ? C() : canAdd('A') ? 'A' : 'B');
-  const d = p || { insc: L.nextInscription(S, cls), name: '', display: '', cls, phone: '', email: '', date: TODAY.slice(0, 7) + '-01', obs: '' };
+  const d = p || { insc: L.nextInscription(S, cls), name: '', display: '', cls, phone: '', email: '', cpf: '', date: TODAY.slice(0, 7) + '-01', obs: '' };
   const clsLocked = p && !['abertas', 'encerradas'].includes(S.classes[p.cls].status);
   const body = '<div class="row" style="gap:14px"><span id="pfAv">' + (p ? av(p.id, 76) : '<span class="av ini" style="width:76px;height:76px;font-size:26px">' + ic('users') + '</span>') + '</span><div><div class="row"><label class="btn sm" style="cursor:pointer">' + ic('up') + 'Escolher foto<input type="file" id="pfPh" accept="image/*" hidden></label><button class="btn sm ghost" id="pfPhDel" type="button"' + (p && S.photos && S.photos[p.id] ? '' : ' hidden') + '>Remover foto</button></div><p class="sub">Opcional. JPG ou PNG; recortada em quadrado e reduzida automaticamente.</p></div></div>' +
     '<div class="fg"><label class="f"><span>Código único</span><input value="' + h(p ? p.id : 'gerado automaticamente') + '" disabled></label><label class="f"><span>Número de inscrição *</span><input id="pfI" value="' + h(d.insc) + '"></label></div>' +
@@ -394,7 +464,9 @@ function playerForm(p) {
     '<label class="f"><span>Nome de exibição no ranking *</span><input id="pfD" value="' + h(d.display) + '" maxlength="40"></label>' +
     '<div class="fg"><label class="f"><span>Classe *</span><select id="pfC"' + (clsLocked ? ' disabled' : '') + '><option value="A"' + (d.cls === 'A' ? ' selected' : '') + '>Classe A</option><option value="B"' + (d.cls === 'B' ? ' selected' : '') + '>Classe B</option></select></label>' +
     '<label class="f"><span>Mês/ano de inscrição</span><select id="pfDt">' + regMonthOpts(d.date) + '</select></label></div>' + '<p class="sub" style="margin-top:-6px">Os jogos de meses anteriores ao mês de inscrição ficam liberados como jogos atrasados, a partir do mês de inscrição. Quem entrar já avançado no mês deve ser inscrito no mês seguinte.</p>' +
-    '<div class="fg"><label class="f"><span>Telefone/WhatsApp (opcional)</span><input id="pfP" type="tel" inputmode="tel" value="' + h(d.phone) + '"></label><label class="f"><span>E-mail (opcional)</span><input id="pfE" type="email" value="' + h(d.email) + '"></label></div>' +
+    '<div class="fg"><label class="f"><span>E-mail *</span><input id="pfE" type="email" autocomplete="off" value="' + h(d.email || '') + '"></label><label class="f"><span>CPF *</span><input id="pfCpf" inputmode="numeric" autocomplete="off" placeholder="000.000.000-00" value="' + h(d.cpf ? L.fmtCPF(d.cpf) : '') + '"></label></div>' +
+    '<p class="sub" style="margin-top:-6px">' + ic('lock') + ' E-mail e CPF ficam visíveis só para o administrador. O jogador usa os mesmos dados para criar a conta e lançar os resultados dos seus jogos como mandante.</p>' +
+    '<label class="f"><span>Telefone/WhatsApp (opcional)</span><input id="pfP" type="tel" inputmode="tel" value="' + h(d.phone || '') + '"></label>' +
     '<label class="f"><span>Observações</span><textarea id="pfO">' + h(d.obs) + '</textarea></label>' + (clsLocked ? '<div class="note">' + ic('lock') + ' A classe não pode ser alterada após o sorteio/publicação.</div>' : '') + (p ? '<label class="f"><span>Motivo da alteração (opcional)</span><input id="pfR"></label>' : '') + '<div id="pfErr"></div>';
   modal({ title: isNew ? 'Novo cadastro' : 'Editar jogador', body, foot: '<button class="btn" data-close>Cancelar</button><button class="btn pri" id="pfOk">' + (isNew ? 'Cadastrar' : 'Salvar alterações') + '</button>', onMount: (el, close) => {
     const nameIn = el.querySelector('#pfN'), disp = el.querySelector('#pfD'); let touched = !!(p && p.display), photo;
@@ -403,10 +475,13 @@ function playerForm(p) {
       catch (err) { el.querySelector('#pfErr').innerHTML = '<div class="err">Não foi possível ler a imagem. Use JPG ou PNG.</div>'; } });
     el.querySelector('#pfPhDel').addEventListener('click', () => { photo = null; el.querySelector('#pfAv').innerHTML = '<span class="av ini" style="width:76px;height:76px;font-size:26px">' + ic('users') + '</span>'; el.querySelector('#pfPhDel').hidden = true; });
     disp.addEventListener('input', () => { touched = true; });
+    const cpfIn = el.querySelector('#pfCpf'); cpfIn.addEventListener('input', () => { const x = L.cpfDigits(cpfIn.value).slice(0, 11); cpfIn.value = x.replace(/^(\d{3})(\d)/, '$1.$2').replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3').replace(/\.(\d{3})(\d)/, '.$1-$2'); });
     nameIn.addEventListener('input', () => { if (!touched) { const w = nameIn.value.trim().split(/\s+/); disp.value = w.length > 1 ? w[0] + ' ' + w[w.length - 1] : w[0] || ''; } });
     el.querySelector('#pfC').addEventListener('change', e => { if (isNew) el.querySelector('#pfI').value = L.nextInscription(S, e.target.value); });
     el.querySelector('#pfOk').onclick = () => {
-      const v = { insc: el.querySelector('#pfI').value, name: nameIn.value, display: disp.value, cls: el.querySelector('#pfC').value, date: el.querySelector('#pfDt').value, phone: el.querySelector('#pfP').value, email: el.querySelector('#pfE').value, obs: el.querySelector('#pfO').value };
+      const v = { insc: el.querySelector('#pfI').value, name: nameIn.value, display: disp.value, cls: el.querySelector('#pfC').value, date: el.querySelector('#pfDt').value, phone: el.querySelector('#pfP').value, email: el.querySelector('#pfE').value.trim(), cpf: L.cpfDigits(el.querySelector('#pfCpf').value), obs: el.querySelector('#pfO').value };
+      const miss = !v.email ? 'Informe o e-mail do jogador (usado para criar a conta).' : !v.cpf ? 'Informe o CPF do jogador (usado para criar a conta).' : !L.validCPF(v.cpf) ? 'CPF inválido (confira os dígitos).' : null;
+      if (miss) { el.querySelector('#pfErr').innerHTML = '<div class="err">' + h(miss) + '</div>'; return; }
       const r = isNew ? L.addPlayer(S, v) : L.updatePlayer(S, p.id, v, (el.querySelector('#pfR') || {}).value);
       if (!r.ok) { el.querySelector('#pfErr').innerHTML = '<div class="err">' + h(r.error) + '</div>'; return; }
       if (photo !== undefined) { const pr = L.setPhoto(S, r.player.id, photo); if (!pr.ok) toast(pr.error, true); }
@@ -470,8 +545,8 @@ function vCal() {
   ms.forEach(m => {
     if (grouped && m.month !== last) { last = m.month; const mo = MONTHS[m.month], all = L.allMatches(S, cls).filter(x => x.month === m.month), dn = all.filter(x => x.result).length;
       rows += '<tr class="mhead" style="--mh:' + MHUE[m.month] + '"><td colspan="6"><b>' + mo.name + '</b> <span class="pos">· rodadas ' + mo.rounds.map(r => L.pad(r)).join(', ') + ' · jogos ' + L.pad(mo.first, 3) + '–' + L.pad(mo.last, 3) + ' · ' + dn + '/42 concluídas</span></td></tr>'; }
-    const act = !m.result && !m.vacant && E ? ' data-act="result"' : ' data-act="match"';
-    rows += '<tr' + toneAttr(m) + act + ' data-cls="' + cls + '" data-n="' + m.n + '" style="--mh:' + MHUE[m.month] + ';cursor:pointer"><td class="code">' + m.code + '</td><td class="n"><span class="rchip">R' + L.pad(m.round) + '</span></td><td>' + sideWL(m, 'h') + '</td><td>' + sideWL(m, 'a') + '</td><td>' + resultCell(m) + '</td><td class="c">' + (!m.result && !m.vacant && E ? '<button class="btn sm pri" data-act="result" data-cls="' + cls + '" data-n="' + m.n + '">Lançar</button>' : ic('eye')) + '</td></tr>';
+    const LN = !m.result && !m.vacant && (E || canLaunch(m)), act = LN ? ' data-act="result"' : ' data-act="match"';
+    rows += '<tr' + toneAttr(m) + act + ' data-cls="' + cls + '" data-n="' + m.n + '" style="--mh:' + MHUE[m.month] + ';cursor:pointer"><td class="code">' + m.code + '</td><td class="n"><span class="rchip">R' + L.pad(m.round) + '</span></td><td>' + sideWL(m, 'h') + '</td><td>' + sideWL(m, 'a') + '</td><td>' + resultCell(m) + '</td><td class="c">' + (LN ? '<button class="btn sm pri" data-act="result" data-cls="' + cls + '" data-n="' + m.n + '">Lançar</button>' : ic('eye')) + '</td></tr>';
   });
   o += '<div class="tw"><table class="calt"><thead><tr>' + th('n', 'Nº do jogo') + th('round', 'Rodada', 'n') + th('h', 'Mandante') + th('a', 'Visitante') + th('status', 'Resultado') + '<th class="c"></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   o += '<p class="sub" style="margin-top:8px">Cada mês tem uma cor; dentro do mês, a rodada vai do tom mais claro (1ª) ao mais forte (3ª).</p>';
@@ -500,13 +575,13 @@ function matchModal(cls, n) {
   let body = '<div class="row" style="justify-content:space-between"><span class="pos">' + monthDot(m.month) + ' Classe ' + cls + ' · ' + MONTHS[m.month].name + ' · Rodada ' + L.pad(m.round) + '</span>' + (r ? (r.type === 'wo' ? '<span class="st wo">W.O.</span>' : '<span class="st realizada">Realizada</span>') : '<span class="st pendente">Pendente</span>') + '</div>';
   const ev = r ? evalR(r) : null;
   body += '<div class="vs"><div class="side2"><small>Mandante · posição ' + L.pad(m.hp) + '</small>' + sideHTML(m, 'h') + (ev ? '<div class="big">' + ev.ptsH + '</div><small>pontos</small>' : '') + '</div><b>×</b><div class="side2"><small>Visitante · posição ' + L.pad(m.ap) + '</small>' + sideHTML(m, 'a') + (ev ? '<div class="big">' + ev.ptsA + '</div><small>pontos</small>' : '') + '</div></div>';
-  if (r) body += '<div class="prev"><div>Placar<b class="num">' + h(L.scoreText(r)) + '</b></div><div>Vencedor<b>' + h(pn(r.winnerId)) + '</b></div><div>Realização<b>' + (MONTHS[L.playedMonthOf(r)] || {}).name + (r.date ? ' · ' + L.fmtDate(r.date) : '') + '</b></div><div>Lançado em<b>' + fmtTs(r.createdAt) + '</b></div></div>' + (r.type === 'wo' ? '<div class="note">Resultado por W.O. — placar automático 6x0 6x0.</div>' : '') + (r.obs ? '<div class="note">' + h(r.obs) + '</div>' : '');
+  if (r) body += '<div class="prev"><div>Placar<b class="num">' + h(L.scoreText(r)) + '</b></div><div>Vencedor<b>' + h(pn(r.winnerId)) + '</b></div><div>Realização<b>' + (MONTHS[L.playedMonthOf(r)] || {}).name + (r.date ? ' · ' + L.fmtDate(r.date) : '') + '</b></div><div>Lançado em<b>' + fmtTs(r.createdAt) + '</b></div>' + (r.by && r.by.name ? '<div>Lançado por<b>' + h(r.by.name) + ' (mandante)</b></div>' : '') + '</div>' + (r.type === 'wo' ? '<div class="note">Resultado por W.O. — placar automático 6x0 6x0.</div>' : '') + (r.obs ? '<div class="note">' + h(r.obs) + '</div>' : '');
   if (m.vacant) body += '<div class="note">' + ic('users') + ' Partida contra Bye (posição ainda não ocupada). Não vale pontos nem entra na classificação. Quando um novo inscrito ocupar a posição, ela passa a valer (como jogo atrasado, se o mês já tiver passado).</div>';
   if (st === 'atrasada') body += '<div class="note">' + ic('alert') + ' Mês de referência encerrado sem resultado. A partida não é convertida em W.O. automaticamente: registre o resultado formalmente.</div>';
   const hist = S.audit.filter(a => a.entity === m.code).slice(-6).reverse();
   if (hist.length) body += '<details><summary>Histórico desta partida (' + hist.length + ')</summary><div class="list">' + hist.map(a => '<div class="li"><span class="pos">' + fmtTs(a.ts) + '</span><span class="grow">' + h(a.op) + (a.reason ? ' — ' + h(a.reason) : '') + '</span></div>').join('') + '</div></details>';
   let foot = '<button class="btn" data-close>Fechar</button>';
-  if (E && !r && !m.vacant) foot += '<button class="btn pri" data-act="result" data-cls="' + cls + '" data-n="' + n + '">Lançar resultado</button>';
+  if ((E || canLaunch(m)) && !r && !m.vacant) foot += '<button class="btn pri" data-act="result" data-cls="' + cls + '" data-n="' + n + '">Lançar resultado</button>';
   if (E && r) foot = '<button class="btn dan" data-act="delResult" data-cls="' + cls + '" data-n="' + n + '">Excluir resultado</button><button class="btn pri" data-act="result" data-cls="' + cls + '" data-n="' + n + '">Editar resultado</button>';
   modal({ title: 'Partida ' + m.code, body, foot });
 }
@@ -557,6 +632,13 @@ function resultModal(cls, n) {
       if (editing && !reason) { el.querySelector('#rfPrev').insertAdjacentHTML('afterbegin', '<div class="err">Informe o motivo da correção.</div>'); return; }
       if (i.type === 'wo') { const w = i.woWinner === 'H' ? pn(m.hId) : pn(m.aId), l = i.woWinner === 'H' ? pn(m.aId) : pn(m.hId);
         const okk = await ask({ title: 'Confirmar W.O. em ' + m.code, html: '<p>Vitória por W.O. de <b>' + h(w) + '</b> (150 pontos). <b>' + h(l) + '</b> recebe <b>−25 pontos</b>. Placar automático 6x0 6x0. A partida conta no limite mensal de ambos.</p>', ok: 'Registrar W.O.', danger: true }); if (!okk) return; }
+      if (!canEdit() && canLaunch(m)) {
+        const T = L.clone(S), pr = L.saveResult(T, cls, n, i, TODAY, ''); if (!pr.ok) { el.querySelector('#rfPrev').innerHTML = '<div class="err">' + h(pr.error) + '</div>'; return; }
+        const btn = el.querySelector('#rfOk'); btn.disabled = true; btn.textContent = 'Enviando…';
+        try { await window.LTC_API.submitResult(cls, n, pr.result); }
+        catch (e) { btn.disabled = false; btn.textContent = 'Confirmar lançamento'; el.querySelector('#rfPrev').innerHTML = '<div class="err">' + h(e.userMessage || e.message || 'Não foi possível registrar o resultado.') + '</div>'; return; }
+        $$('#modals .ov').forEach(o => o._close()); await syncNow(true); toast('Resultado registrado: ' + m.code + '. Obrigado!'); return;
+      }
       const res = L.saveResult(S, cls, n, i, TODAY, reason); if (!res.ok) { el.querySelector('#rfPrev').innerHTML = '<div class="err">' + h(res.error) + '</div>'; return; }
       $$('#modals .ov').forEach(o => o._close()); op(res, editing ? 'Resultado corrigido e classificação recalculada.' : 'Resultado registrado: ' + m.code + '.');
     };
@@ -564,14 +646,27 @@ function resultModal(cls, n) {
 }
 
 // ═════════ RESULTADOS ═════════
+function myGames(cls) {
+  const me = ROLE.player_id, p = L.playerById(S, me);
+  if (!p) return '<p class="empty">Sua inscrição não foi encontrada no ranking. Fale com o administrador.</p>';
+  if (p.cls !== cls) return '<p class="empty">Seus jogos estão na Classe ' + p.cls + '. <button class="btn sm" data-act="cls" data-v="' + p.cls + '">Ver Classe ' + p.cls + '</button></p>';
+  const cur = L.refMonth(TODAY), mine = L.allMatches(S, cls).filter(m => m.hId === me && !m.vacant);
+  const open = mine.filter(m => !m.result && (() => { const w = L.playWindow(S, cls, m.n); return w.from <= cur && w.from <= 8 && MONTHS[w.from].start <= TODAY; })());
+  const later = mine.filter(m => !m.result).length - open.length, done = mine.filter(m => m.result).length;
+  let o = '<div class="note" style="margin-bottom:12px">' + ic('users') + ' Você lança os resultados dos seus jogos como <b>mandante</b> (inclusive W.O.). Cada jogo é lançado uma vez; se algo sair errado, avise o administrador, que faz a correção.</div>';
+  o += '<p class="sub" style="margin-bottom:8px">' + open.length + ' jogo(s) para lançar agora · ' + done + ' já lançado(s)' + (later ? ' · ' + later + ' de meses seguintes' : '') + '.</p>';
+  o += open.length ? '<div class="list card" style="padding:4px 14px">' + open.map(m => '<div class="li mo r' + ((m.round - 1) % 3 + 1) + '" style="cursor:pointer;--mh:' + MHUE[m.month] + '" data-act="result" data-cls="' + cls + '" data-n="' + m.n + '"><span class="code">' + m.code + '</span><span class="grow"><b>' + h(pn(m.hId)) + '</b> × <b>' + h(pn(m.aId)) + '</b><div class="pos">' + MONTHS[m.month].short + ' · R' + L.pad(m.round) + '</div></span><button class="btn sm pri" data-act="result" data-cls="' + cls + '" data-n="' + m.n + '">Lançar</button></div>').join('') + '</div>'
+    : '<p class="empty">' + (TODAY < CFG.seasonStart ? 'A temporada começa em 01/03/2027. Seus jogos aparecem aqui a partir do mês de cada um.' : 'Nenhum jogo seu como mandante aguardando resultado neste momento.') + '</p>';
+  return o;
+}
 function vRes() {
   const cls = C(), T = UI.res.tab, pub = L.isPublished(S, cls);
   let o = '<div class="head"><div><h2>Resultados · Classe ' + cls + '</h2><p class="sub">' + (pub ? 'Todo resultado é vinculado a uma partida do calendário oficial.' : 'Lançamentos liberados após a publicação do calendário oficial.') + '</p></div></div>';
-  o += '<div class="tabs" role="tablist">' + [['lancar', 'Lançar resultado'], ['hist', 'Histórico'], ['mensal', 'Controle mensal']].map(([k, l]) => '<button role="tab" aria-selected="' + (T === k) + '" data-act="resTab" data-v="' + k + '">' + l + '</button>').join('') + '</div>';
+  o += '<div class="tabs" role="tablist">' + [['lancar', isPlayer() ? 'Meus jogos' : 'Lançar resultado'], ['hist', 'Histórico'], ['mensal', 'Controle mensal']].map(([k, l]) => '<button role="tab" aria-selected="' + (T === k) + '" data-act="resTab" data-v="' + k + '">' + l + '</button>').join('') + '</div>';
   if (T === 'lancar') {
     if (!pub) return o + '<p class="empty">' + ic('lock') + ' Lançamento bloqueado: o calendário oficial da Classe ' + cls + ' ainda não foi publicado.</p>';
     if (S.classes[cls].status === 'encerrada') return o + '<p class="empty">' + ic('lock') + ' Temporada encerrada para a Classe ' + cls + '. Novos lançamentos estão bloqueados.</p>';
-    if (!canEdit()) return o + '<p class="empty">Somente leitura.</p>';
+    if (!canEdit()) return o + (isPlayer() ? myGames(cls) : '<p class="empty">Somente leitura.</p>');
     const mi = UI.res.month == null ? L.refMonth(TODAY) : UI.res.month, lateMode = mi === 'late', cur = L.refMonth(TODAY);
     const ms = L.allMatches(S, cls).filter(m => !m.result && !m.vacant && (UI.res.q ? qMatch(m, UI.res.q) : lateMode ? (() => { const w = L.playWindow(S, cls, m.n); return w.late && w.from <= cur && w.from <= 8; })() : m.month === mi)).sort((a, b) => a.n - b.n);
     o += (TODAY < CFG.seasonStart ? '<div class="note" style="margin-bottom:12px">' + ic('clock') + ' A temporada começa em 01/03/2027. Partidas de meses futuros não podem ser registradas como concluídas — o lançamento fica disponível a partir do mês de realização. Para conhecer o fluxo agora, use o modo demonstração em Configurações.</div>' : '') +
@@ -836,7 +931,7 @@ document.addEventListener('click', e => {
   const fn = ACT[el.dataset.act]; if (!fn) return;
   const mutating = !['cls', 'dscope', 'dbump', 'player', 'match', 'calMode', 'calSort', 'calMonth', 'calVac', 'resTab', 'mcell', 'rkFull', 'rkRow', 'admSec', 'auditMore', 'runTests', 'backup', 'demo', 'demoExit', 'exp', 'expRes', 'expCal', 'xcal', 'expPlayer', 'import'].includes(el.dataset.act);
   if (mutating && MODE === 'loading') { toast('Aguarde o carregamento da base salva.', true); return; }
-  if (mutating && RO) { toast('Visualização somente leitura.', true); return; }
+  if (mutating && RO && !(el.dataset.act === 'result' && canLaunch(L.match(S, el.dataset.cls, +el.dataset.n)))) { toast(isPlayer() ? 'Você só pode lançar resultados dos seus jogos como mandante que ainda não têm placar.' : 'Visualização somente leitura.', true); return; }
   e.preventDefault(); fn(el, e);
 });
 // filtros: data-f="caminho.no.UI"
@@ -853,7 +948,7 @@ $('#fileIn').addEventListener('change', async e => {
   const a = await ask({ title: 'Restaurar backup', html: '<div class="okb">Arquivo validado integralmente.</div><div class="prev"><div>Exportado em<b>' + fmtTs(obj.exportedAt) + '</b></div><div>Jogadores<b>' + d.players.length + '</b></div><div>Resultados A/B<b>' + nr('A') + ' / ' + nr('B') + '</b></div><div>Histórico<b>' + d.audit.length + '</b></div></div><p>A base atual será <b>substituída integralmente</b>. Recomenda-se exportar a base atual antes.</p>',
     ok: 'Substituir base', danger: true, check: 'Confirmo a substituição integral da base atual', extra: '<button class="btn" data-act="backup" style="margin-right:auto">' + ic('dl') + 'Exportar base atual</button>' });
   if (!a) return; const r = L.restoreBackup(obj); if (!r.ok) { toast(r.error, true); return; }
-  S = r.state; save(); toast('Backup restaurado.'); render();
+  const acc = {}; S.players.forEach(p => { acc[p.id] = p.access; }); S = r.state; S.players.forEach(p => { if (acc[p.id] !== undefined) p.access = acc[p.id]; }); save(); toast('Backup restaurado.'); render();
 });
 function route() { const k = (location.hash || '#dashboard').slice(1); UI.tab = TABS.some(t => t[0] === k) || k === 'administracao' ? k : 'dashboard'; render(); window.scrollTo(0, 0); }
 window.addEventListener('hashchange', () => { while (MODALS.length) closeTop(); route(); });
