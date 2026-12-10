@@ -136,6 +136,55 @@
     if (r.error) { var x = fail(r.error); x.userMessage = r.error.message; throw x; }
     return r.data;
   }
+
+  // ───────── notificações no celular (Web Push) ─────────
+  var PUSH = { reg: null, key: null, ready: null };
+  function b64u(str) { var pad = '='.repeat((4 - str.length % 4) % 4); var b = (str + pad).replace(/-/g, '+').replace(/_/g, '/'); var raw = atob(b); var out = new Uint8Array(raw.length); for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i); return out; }
+  var pushSupported = function () { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; };
+  var isIOS = function () { return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); };
+  var isStandalone = function () { return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; };
+  // registra o service worker e busca a chave antes do toque (no iPhone a inscrição precisa sair direto do toque)
+  PUSH.ready = (async function () {
+    if (!sb || !('serviceWorker' in navigator)) return;
+    try { PUSH.reg = await navigator.serviceWorker.register('/sw.js'); } catch (e) { console.warn('[LTC] service worker', e); }
+    try { var r = await fetch('/api/push-key', { cache: 'no-store' }); if (r.ok) PUSH.key = (await r.json()).publicKey || null; } catch (e) { /* sem servidor de notificações */ }
+  })();
+  async function pushStatus() {
+    if (!sb) return 'unavailable';
+    if (isIOS() && !isStandalone()) return 'needs-home';
+    if (!pushSupported()) return 'unsupported';
+    await PUSH.ready;
+    if (!PUSH.key || !PUSH.reg) return 'unavailable';
+    if (Notification.permission === 'denied') return 'denied';
+    var sub = await PUSH.reg.pushManager.getSubscription();
+    return sub && Notification.permission === 'granted' ? 'on' : 'off';
+  }
+  async function callNotify(payload) {
+    var s = await session(); if (!s) return { error: 'Faça login.' };
+    try {
+      var r = await fetch('/api/notify', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token }, body: JSON.stringify(payload) });
+      var j = {}; try { j = await r.json(); } catch (e) { /* vazio */ }
+      if (!r.ok) j.error = j.error || ('Erro ' + r.status);
+      return j;
+    } catch (e) { return { error: 'Sem conexão com o servidor de notificações.' }; }
+  }
+  async function pushEnable() {
+    // nada de "await" antes do subscribe: o iPhone exige que ele venha direto do toque
+    if (!PUSH.reg || !PUSH.key) throw new Error('Notificações indisponíveis no momento.');
+    var sub = await PUSH.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(PUSH.key) });
+    var j = sub.toJSON(), s = await session();
+    if (!s) throw new Error('Faça login.');
+    var r = await sb.from('ltc_push_subs').upsert({ endpoint: j.endpoint, user_id: s.user.id, p256dh: j.keys.p256dh, auth: j.keys.auth, ua: navigator.userAgent.slice(0, 200) }, { onConflict: 'endpoint' });
+    if (r.error) throw fail(r.error);
+    callNotify({ type: 'teste' });
+    return true;
+  }
+  async function pushDisable() {
+    await PUSH.ready; if (!PUSH.reg) return;
+    var sub = await PUSH.reg.pushManager.getSubscription();
+    if (sub) { await sb.from('ltc_push_subs').delete().eq('endpoint', sub.endpoint); try { await sub.unsubscribe(); } catch (e) { /* já removida */ } }
+  }
+  window.LTC_PUSH = { status: pushStatus, enable: pushEnable, disable: pushDisable, notify: callNotify, ios: isIOS };
   window.LTC_API = { people: people, submitResult: submitResult, profile: profile, enabled: !!sb };
 
   var MIME = { json: 'application/json', pdf: 'application/pdf', csv: 'text/csv',

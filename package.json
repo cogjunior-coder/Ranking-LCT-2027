@@ -1,0 +1,9 @@
+{
+  "name": "ranking-ltc-2027",
+  "private": true,
+  "description": "Ranking de Tênis LTC 2027 — site estático + funções de notificação (Vercel)",
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.0",
+    "web-push": "^3.6.7"
+  }
+}

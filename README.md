@@ -90,3 +90,19 @@ O site tem manifesto de aplicativo (`manifest.json`) e ícones com o logo do LTC
 - **iPhone (Safari):** botão Compartilhar → **Adicionar à Tela de Início**.
 - **Android (Chrome):** menu ⋮ → **Adicionar à tela inicial** (ou **Instalar app**).
 Abre em tela cheia, sem a barra do navegador. Se já tinha adicionado antes, remova o atalho antigo e adicione de novo para pegar o ícone novo.
+
+## Notificações no celular
+
+Arquivos: `sw.js` (recebe as notificações), pasta `api/` (funções do servidor no Vercel), `package.json`, `vercel.json` e `supabase_notificacoes.sql`.
+
+1. **Supabase → SQL Editor:** rode o `supabase_notificacoes.sql`.
+2. **Supabase → Project Settings → API Keys → Secret keys:** copie a chave `sb_secret_…` (ícone do olho para mostrar).
+3. **Vercel → projeto → Settings → Environment Variables:** crie
+   - `SUPABASE_SECRET_KEY` = a chave `sb_secret_…`;
+   - `CRON_SECRET` = uma senha longa qualquer (protege o envio automático).
+4. **GitHub:** suba os arquivos novos e alterados, incluindo a pasta `api` inteira. O Vercel publica sozinho.
+   Se as variáveis foram criadas depois da publicação: Vercel → Deployments → ⋯ → **Redeploy**.
+5. **No celular:** abra o Ranking pelo ícone da tela de início, entre na sua conta e toque em **Ativar notificações** no Dashboard. Chega uma notificação de teste.
+
+Envios automáticos: resultado lançado (para o adversário; correções do administrador avisam os dois), dia 1 (classificação do mês anterior e jogos do mês) e dia 20 (jogos do mês sem placar), por volta das 8h.
+Avisos manuais: **Configurações → Avisos** (todos, Classe A ou Classe B).

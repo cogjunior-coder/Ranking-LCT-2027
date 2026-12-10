@@ -28,7 +28,7 @@ const ic = k => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + IC[k]
 
 // ───────── estado ─────────
 let S = null, MODE = 'loading', TODAY = localToday(), RO = false, OFFICIAL = null, DB = null, DL = null, USER = null, ROLE = { role: 'visitor' };
-let RAW = {}, PEOPLE_SAVED = {}, PENDING = 0, CONFLICT = false, SYNC_T = null;
+let RAW = {}, PEOPLE_SAVED = {}, PENDING = 0, CONFLICT = false, SYNC_T = null, PUSHST = null;
 let lastSaved = {}, saveChain = Promise.resolve(), saveInfo = { state: 'idle', at: null, err: null };
 const UI = { tab: 'dashboard', cls: 'A',
   dash: { scope: null, period: 'geral' },
@@ -42,7 +42,7 @@ try { const sv = JSON.parse(localStorage.getItem('ltc2027ui') || '{}'); if (sv.c
 const remember = () => { try { localStorage.setItem('ltc2027ui', JSON.stringify({ cls: UI.cls, rkFull: UI.rk.full })); } catch (e) { /* ignora */ } };
 const canEdit = () => !RO && MODE !== 'loading';
 // comandos que só o administrador vê e usa (visitantes e jogadores apenas consultam; o mandante lança o próprio resultado)
-const ADMIN_ONLY = ['admSec', 'auditMore', 'runTests', 'backup', 'import', 'demo', 'setting', 'exp', 'expRes', 'expCal', 'xcal', 'expPlayer'];
+const ADMIN_ONLY = ['pushTest', 'sendNotice', 'admSec', 'auditMore', 'runTests', 'backup', 'import', 'demo', 'setting', 'exp', 'expRes', 'expCal', 'xcal', 'expPlayer'];
 // jogador inscrito com conta: lança só os próprios jogos como mandante, uma vez (correções só pelo administrador)
 const isPlayer = () => ROLE.role === 'player' && MODE === 'db';
 const canLaunch = m => isPlayer() && !!m && !m.result && !m.vacant && !!m.hId && m.hId === ROLE.player_id && S.classes[m.cls].status === 'publicado';
@@ -71,7 +71,7 @@ async function boot() {
   } catch (e) { done = true; clearTimeout(timer); MODE = 'memory';
     saveInfo.err = e && e.code === '42703' ? 'Banco desatualizado: rode o arquivo supabase_jogadores.sql no SQL Editor do Supabase e recarregue a página.' : 'Falha ao carregar os dados salvos (' + (e && e.code || 'erro') + '). Nada será gravado nesta sessão para não sobrescrever a base.'; }
   render();
-  if (MODE === 'db') { if (ROLE.role === 'admin' && !RO) save(); startSync(); }
+  if (MODE === 'db') { if (ROLE.role === 'admin' && !RO) save(); startSync(); refreshPush(); }
 }
 // monta o estado a partir dos documentos lidos; guarda a forma canônica para comparar nas gravações
 function applyRaw(first) {
@@ -361,7 +361,22 @@ function render() {
 }
 
 // ═════════ DASHBOARD ═════════
-function vDash() {
+// faixa de notificações no topo do painel (jogador ou administrador conectado)
+function pushCard() {
+  if (MODE !== 'db' || !(ROLE.role === 'player' || ROLE.role === 'admin') || !window.LTC_PUSH) return '';
+  const s = PUSHST;
+  if (!s || s === 'unsupported' || s === 'unavailable') return '';
+  if (s === 'on') return '<div class="pushbar on">' + ic('check') + '<span>Notificações ativadas neste aparelho.</span><button class="btn sm" data-act="pushOff">Desativar</button></div>';
+  if (s === 'needs-home') return '<div class="pushbar">' + ic('alert') + '<span><b>Notificações no iPhone:</b> abra o Ranking pelo ícone da tela de início e ative aqui.</span></div>';
+  if (s === 'denied') return '<div class="pushbar">' + ic('alert') + '<span>As notificações estão bloqueadas neste aparelho. Libere nas configurações do celular (Notificações → Ranking LTC).</span></div>';
+  return '<div class="pushbar">' + ic('alert') + '<span><b>Receba avisos no celular:</b> resultados dos seus jogos, jogos do mês e classificação.</span><button class="btn sm pri" data-act="pushOn">Ativar notificações</button></div>';
+}
+function refreshPush() {
+  if (!window.LTC_PUSH || MODE !== 'db' || !(ROLE.role === 'player' || ROLE.role === 'admin')) return;
+  window.LTC_PUSH.status().then(st => { if (st !== PUSHST) { PUSHST = st; if (UI.tab === 'dashboard') render(); } }).catch(() => {});
+}
+function vDash() { return pushCard() + vDashCore(); }
+function vDashCore() {
   const D = UI.dash, scope = D.scope === 'A' || D.scope === 'B' ? D.scope : UI.cls, classes = [scope], rm = L.refMonth(TODAY), mo = MONTHS[rm];
   const geral = D.period === 'season' || D.period === 'geral' || D.period == null, pm = geral ? rm : +D.period;
   const per = geral ? { mode: 'upto', m: rm } : { mode: 'month', m: pm }, perLab = geral ? 'Geral até ' + mo.name : 'Mês de ' + MONTHS[pm].name;
@@ -642,10 +657,12 @@ function resultModal(cls, n) {
         const btn = el.querySelector('#rfOk'); btn.disabled = true; btn.textContent = 'Enviando…';
         try { await window.LTC_API.submitResult(cls, n, pr.result); }
         catch (e) { btn.disabled = false; btn.textContent = 'Confirmar lançamento'; el.querySelector('#rfPrev').innerHTML = '<div class="err">' + h(e.userMessage || e.message || 'Não foi possível registrar o resultado.') + '</div>'; return; }
-        $$('#modals .ov').forEach(o => o._close()); await syncNow(true); toast('Resultado registrado: ' + m.code + '. Obrigado!'); return;
+        $$('#modals .ov').forEach(o => o._close()); await syncNow(true); toast('Resultado registrado: ' + m.code + '. Obrigado!');
+        if (window.LTC_PUSH) window.LTC_PUSH.notify({ type: 'result', cls, n }); return;
       }
       const res = L.saveResult(S, cls, n, i, TODAY, reason); if (!res.ok) { el.querySelector('#rfPrev').innerHTML = '<div class="err">' + h(res.error) + '</div>'; return; }
       $$('#modals .ov').forEach(o => o._close()); op(res, editing ? 'Resultado corrigido e classificação recalculada.' : 'Resultado registrado: ' + m.code + '.');
+      if (MODE === 'db' && window.LTC_PUSH) saveChain.then(() => { if (saveInfo.state !== 'err') window.LTC_PUSH.notify({ type: 'result', cls, n }); });
     };
   } });
 }
@@ -772,7 +789,7 @@ function playerModal(id) {
 }
 
 // ═════════ CONFIGURAÇÕES E ADMINISTRAÇÃO ═════════
-const ADM = [['geral', 'Geral', 'gear', 'Competição, pontuação e regras'], ['calendario', 'Calendário-base', 'cal', 'Validações e mandos'], ['sorteios', 'Sorteios', 'shuffle', 'Posições e desempates'], ['historico', 'Histórico', 'clock', 'Auditoria das alterações'], ['backup', 'Backup e exportação', 'dl', 'Cópia de segurança e planilhas'], ['temporada', 'Temporada', 'trophy', 'Encerrar ou reabrir'], ['testes', 'Testes', 'check', 'Verificação automática'], ['demo', 'Demonstração', 'play', 'Base fictícia para treino']];
+const ADM = [['geral', 'Geral', 'gear', 'Competição, pontuação e regras'], ['calendario', 'Calendário-base', 'cal', 'Validações e mandos'], ['sorteios', 'Sorteios', 'shuffle', 'Posições e desempates'], ['historico', 'Histórico', 'clock', 'Auditoria das alterações'], ['backup', 'Backup e exportação', 'dl', 'Cópia de segurança e planilhas'], ['temporada', 'Temporada', 'trophy', 'Encerrar ou reabrir'], ['avisos', 'Avisos', 'alert', 'Notificações no celular'], ['testes', 'Testes', 'check', 'Verificação automática'], ['demo', 'Demonstração', 'play', 'Base fictícia para treino']];
 function vAdm() {
   const A = UI.adm, E = canEdit();
   let o = '<div class="head"><div><h2>Configurações e administração</h2><p class="sub">Regras protegidas, auditoria, backup e validações.</p></div></div><nav class="admnav" aria-label="Seções de configuração">' + ADM.map(([k, l, i, d]) => '<button type="button" aria-pressed="' + (A.sec === k) + '" data-act="admSec" data-v="' + k + '">' + ic(i) + '<b>' + l + '</b><small>' + d + '</small></button>').join('') + '</nav>';
@@ -809,6 +826,17 @@ function vAdm() {
     o += '<div class="grid g2"><div class="card"><h3>Backup completo (JSON)</h3><p class="sub">Formato ' + CFG.backupFormat + ' v' + CFG.backupVersion + '. Inclui jogadores, configurações, calendário-base, sorteios, agendamentos, resultados, desempates e histórico.</p><p style="margin:10px 0">Último backup: <b>' + (S.meta.lastBackup ? fmtTs(S.meta.lastBackup) : 'nunca') + '</b></p><div class="row"><button class="btn pri" data-act="backup">' + ic('dl') + 'Exportar backup</button>' + (E || MODE === 'memory' ? '<button class="btn" data-act="import">' + ic('up') + 'Importar backup</button>' : '') + '</div><p class="sub" style="margin-top:10px">A importação valida integralmente o arquivo antes de substituir a base; nada é importado parcialmente.</p></div>' +
       '<div class="card"><h3>Exportações (Excel e PDF)</h3><div class="row"><button class="btn pri" data-act="exp" data-k="full">' + ic('dl') + 'Exportar relatório completo (15 abas)</button></div><div class="row" style="margin-top:10px">' +
       [['rankA', 'Classificação A'], ['rankB', 'Classificação B'], ['resA', 'Resultados A'], ['resB', 'Resultados B'], ['calA', 'Calendário A (Excel)'], ['calB', 'Calendário B (Excel)'], ['calpdfA', 'Calendário A (PDF)'], ['calpdfB', 'Calendário B (PDF)'], ['players', 'Inscritos'], ['drawA', 'Sorteio A'], ['drawB', 'Sorteio B'], ['monthlyA', 'Controle mensal A'], ['monthlyB', 'Controle mensal B'], ['balA', 'Equilíbrio A'], ['balB', 'Equilíbrio B']].map(([k, l]) => '<button class="btn sm" data-act="exp" data-k="' + k + '">' + l + '</button>').join('') + '</div><p class="sub" style="margin-top:10px">Calendário mensal, por rodada e individual: telas de Calendário e Ficha do jogador.</p></div></div>';
+  } else if (A.sec === 'avisos') {
+    o += '<div class="grid g2"><div class="card"><h3>Enviar aviso</h3><p class="sub">Chega como notificação nos celulares de quem ativou as notificações no Dashboard.</p>' +
+      '<label class="f"><span>Para</span><select id="avT"><option value="todos">Todos os jogadores</option><option value="A">Classe A</option><option value="B">Classe B</option></select></label>' +
+      '<label class="f"><span>Título</span><input id="avTi" maxlength="60" value="Aviso do Ranking LTC"></label>' +
+      '<label class="f"><span>Mensagem (até 240 caracteres)</span><textarea id="avM" rows="4" maxlength="240" placeholder="Ex.: Quadras descobertas fechadas no sábado por causa da chuva."></textarea></label>' +
+      '<div class="row" style="margin-top:10px"><button class="btn pri" data-act="sendNotice">' + ic('alert') + 'Enviar aviso</button><button class="btn" data-act="pushTest">Enviar teste para mim</button></div></div>' +
+      '<div class="card"><h3>Notificações automáticas</h3><ul style="margin:8px 0 0;padding-left:20px;line-height:1.6">' +
+      '<li><b>Resultado lançado:</b> o adversário recebe o placar assim que o mandante lança. Correções suas avisam os dois jogadores.</li>' +
+      '<li><b>Dia 1, por volta das 8h:</b> a classificação ao fim do mês anterior e os jogos do novo mês de cada jogador.</li>' +
+      '<li><b>Dia 20, por volta das 8h:</b> lembrete dos jogos do mês ainda sem placar.</li></ul>' +
+      '<p class="sub" style="margin-top:10px">Só recebe quem tem conta e ativou as notificações no celular. No iPhone, é preciso abrir o Ranking pelo ícone da tela de início.</p></div></div>';
   } else if (A.sec === 'temporada') {
     o += '<div class="grid g2">' + ['A', 'B'].map(c => { const st = S.classes[c].status, p = L.seasonPendencies(S, c, TODAY);
       return '<div class="card"><h3>Classe ' + c + ' · ' + h(L.STATUS_LABEL[L.classStatus(S, c)]) + '</h3>' + (L.isPublished(S, c) ? '<div class="prev"><div>Partidas sem resultado<b>' + p.pendingMatches.length + '</b></div><div>Empates não resolvidos<b>' + p.ties.length + '</b></div><div>Resultados<b>' + Object.keys(S.results[c]).length + '/378</b></div></div>' : '<p class="empty">Calendário não publicado.</p>') +
@@ -891,6 +919,26 @@ const ACT = {
   tieDraw: async el => { const ids = el.dataset.ids.split(','), per = periodObj();
     const a = await ask({ title: 'Sorteio de desempate', html: '<p>Jogadores: <b>' + ids.map(id => h(pn(id))).join(', ') + '</b>.</p><p>Período: ' + h(L.periodLabel(per)) + '. A ordem sorteada fica registrada e é preservada enquanto a condição do empate permanecer a mesma.</p>', ok: 'Realizar sorteio', reason: 'opt', check: 'Confirmo o sorteio administrativo de desempate' });
     if (a) op(L.tieBreakDraw(S, C(), per, ids, { reason: a.reason }), 'Sorteio de desempate registrado.'); },
+  pushOn: async el => {
+    el.disabled = true; el.textContent = 'Ativando…';
+    try { await window.LTC_PUSH.enable(); PUSHST = 'on'; toast('Notificações ativadas. Enviamos uma de teste para este aparelho.'); }
+    catch (e) { PUSHST = await window.LTC_PUSH.status(); toast(PUSHST === 'denied' ? 'Permissão negada. Libere nas configurações do celular.' : 'Não foi possível ativar: ' + (e && e.message || e), true); }
+    render();
+  },
+  pushOff: async () => { try { await window.LTC_PUSH.disable(); } catch (e) { /* segue */ } PUSHST = await window.LTC_PUSH.status(); toast('Notificações desativadas neste aparelho.'); render(); },
+  pushTest: async el => {
+    el.disabled = true; const r = await window.LTC_PUSH.notify({ type: 'teste' }); el.disabled = false;
+    toast(r.error ? r.error : r.sent ? 'Teste enviado para ' + r.sent + ' aparelho(s) seu(s).' : 'Nenhum aparelho seu com notificações ativadas. Ative no Dashboard, pelo celular.', !!r.error || !r.sent);
+  },
+  sendNotice: async el => {
+    const text = $('#avM').value.trim(), title = $('#avTi').value.trim(), to = $('#avT').value;
+    if (!text) { toast('Escreva a mensagem do aviso.', true); return; }
+    const alvo = to === 'todos' ? 'todos os jogadores' : 'a Classe ' + to;
+    if (!(await ask({ title: 'Enviar aviso', html: '<p>Enviar para <b>' + alvo + '</b> que ativaram as notificações?</p><p style="margin-top:8px"><b>' + h(title || 'Aviso do Ranking LTC') + '</b><br>' + h(text) + '</p>', ok: 'Enviar' }))) return;
+    el.disabled = true; const r = await window.LTC_PUSH.notify({ type: 'aviso', title, text, to }); el.disabled = false;
+    if (r.error) { toast(r.error, true); return; }
+    toast('Aviso enviado: ' + r.sent + ' de ' + r.devices + ' aparelho(s) receberam.'); $('#avM').value = '';
+  },
   admSec: el => { UI.adm.sec = el.dataset.v; render(); const c = document.querySelector('#main .admnav'); if (c && window.innerWidth < 760) c.nextElementSibling && c.nextElementSibling.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
   auditMore: () => { UI.adm.lim += 100; render(); },
   setting: async el => { const k = el.dataset.k, to = !S.settings[k];
@@ -935,7 +983,7 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el || el.disabled) return;
   const fn = ACT[el.dataset.act]; if (!fn) return;
   if (RO && ADMIN_ONLY.includes(el.dataset.act)) { toast('Função restrita ao administrador.', true); return; }
-  const mutating = !['cls', 'dscope', 'dbump', 'player', 'match', 'calMode', 'calSort', 'calMonth', 'calVac', 'resTab', 'mcell', 'rkFull', 'rkRow', 'admSec', 'auditMore', 'runTests', 'backup', 'demo', 'demoExit', 'exp', 'expRes', 'expCal', 'xcal', 'expPlayer', 'import'].includes(el.dataset.act);
+  const mutating = !['pushOn', 'pushOff', 'pushTest', 'sendNotice', 'cls', 'dscope', 'dbump', 'player', 'match', 'calMode', 'calSort', 'calMonth', 'calVac', 'resTab', 'mcell', 'rkFull', 'rkRow', 'admSec', 'auditMore', 'runTests', 'backup', 'demo', 'demoExit', 'exp', 'expRes', 'expCal', 'xcal', 'expPlayer', 'import'].includes(el.dataset.act);
   if (mutating && MODE === 'loading') { toast('Aguarde o carregamento da base salva.', true); return; }
   if (mutating && RO && !(el.dataset.act === 'result' && canLaunch(L.match(S, el.dataset.cls, +el.dataset.n)))) { toast(isPlayer() ? 'Você só pode lançar resultados dos seus jogos como mandante que ainda não têm placar.' : 'Visualização somente leitura.', true); return; }
   e.preventDefault(); fn(el, e);
